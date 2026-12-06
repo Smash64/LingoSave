@@ -1,4 +1,9 @@
-﻿function Format-LingoRadioTranscriptTime {
+﻿$script:subtitleInputs = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+$script:selectedFormats = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+$script:rawMediaProbes = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+$script:resolvedInfoPath = $null
+
+function Format-LingoRadioTranscriptTime {
     param([double]$Seconds, [string]$Separator)
     $time = [TimeSpan]::FromMilliseconds([Math]::Round($Seconds * 1000))
     return '{0:00}:{1:00}:{2:00}{3}{4:000}' -f ([int][Math]::Floor($time.TotalHours)), $time.Minutes, $time.Seconds, $Separator, $time.Milliseconds
@@ -72,18 +77,31 @@ function Get-LingoDownloadInfoPath {
     param([string]$Url,[string]$CookieFile,[string]$Directory,[switch]$Refresh)
     $info=Get-InspectionInfo -Url $Url -CookieFile $CookieFile -NoPlaylist -Force:$Refresh
     if ([string]$info.id -cne [string]$script:currentItem.id) {throw '视频 ID 已变化，请重新解析；已保存的文件和断点保留。'}
-    $script:resolvedInfo=$info
-    $downloadInfo=ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $info -Depth 60)
+    $path = Join-Path $Directory 'source.download.json'
+    if ([object]::ReferenceEquals($script:resolvedInfo, $info) -and $script:resolvedInfoPath -ceq $path -and [IO.File]::Exists($path)) {
+        return $path
+    }
+    if ($script:resolvedInfoPath -cne $path) { $script:rawMediaProbes.Clear() }
+    $script:resolvedInfo = $info
+    $script:resolvedInfoPath = $null
+    $script:selectedFormats.Clear()
+    # The downloader edits only top-level fields; the normalized source metadata remains intact.
+    $downloadInfo = $info.PSObject.Copy()
+    if ($config.singleEntry.radioCoverThumbnails) {
+        Set-LingoObjectField $downloadInfo 'thumbnails' $config.singleEntry.radioCoverThumbnails
+    }
     foreach($field in @('requested_downloads','requested_formats','requested_subtitles')){if($downloadInfo.PSObject.Properties[$field]){$downloadInfo.PSObject.Properties.Remove($field)}}
     if($downloadInfo.formats -and @($downloadInfo.formats | Where-Object {$_ -and $_.format_id}).Count -gt 0){
         foreach($field in @('format_id','format','url','ext','protocol','vcodec','acodec','resolution','width','height','fps','dynamic_range')){if($downloadInfo.PSObject.Properties[$field]){$downloadInfo.PSObject.Properties.Remove($field)}}
     }
-    $path=Join-Path $Directory 'source.download.json'
     [void](Write-LingoJson -Path $path -Value $downloadInfo -Depth 60)
+    $script:resolvedInfoPath = $path
     return $path
 }
 function Get-LingoSelectedFormats {
     param([string]$Expression,[string]$InfoPath,[string]$CookieFile)
+    $cached = $script:selectedFormats[$Expression]
+    if ($cached) { return ,$cached }
     $arguments=(Get-BaseArguments $CookieFile)+@('--load-info-json',$InfoPath,'--no-playlist','--simulate','--dump-single-json','--no-write-subs','--no-write-auto-subs','--format',$Expression)
     $result=Invoke-LingoYtDlp -Arguments $arguments -Capture -Kind none
     if ($result.code -ne 0 -or -not $result.output.Trim()) {throw ('格式选择失败：'+$result.error)}
@@ -101,7 +119,9 @@ function Get-LingoSelectedFormats {
             if (-not @($formats | Where-Object {[string]$_.format_id -ceq $formatId}).Count) {[void]$formats.Add($format)}
         }
     }
-    return ,$formats.ToArray()
+    $result = $formats.ToArray()
+    $script:selectedFormats[$Expression] = $result
+    return ,$result
 }
 function Get-LingoRawDescriptor {
     param($Format)
@@ -112,13 +132,25 @@ function Assert-LingoRawMetadata {
     $fresh=@(Get-LingoSourceFormat -Info $script:resolvedInfo -FormatId $FormatId)
     if($fresh.Count -ne 1 -or (Get-ShortHash (ConvertTo-Json -InputObject (Get-LingoRawDescriptor $fresh[0]) -Depth 10 -Compress)) -cne $ExpectedSignature){throw '下载时原始格式信息发生变化，旧断点已保留；请重试当前资源。'}
 }
+function Get-LingoRawMediaProbe {
+    param([string]$Path)
+    $file = [IO.FileInfo]::new($Path)
+    if (-not $file.Exists -or $file.Length -le 0) { return $null }
+    $cached = $script:rawMediaProbes[$Path]
+    if ($cached -and $cached.length -eq $file.Length -and $cached.modified -eq $file.LastWriteTimeUtc) { return $cached.info }
+    $json = & $script:ffprobePath -v error -show_entries 'stream=codec_type,codec_name,profile:stream_disposition=attached_pic:format=format_name' -of json $Path 2>$null | Out-String
+    if ($LASTEXITCODE -ne 0 -or -not $json.Trim()) { return $null }
+    $info = ConvertFrom-Json -InputObject $json
+    $script:rawMediaProbes[$Path] = @{ length=$file.Length; modified=$file.LastWriteTimeUtc; info=$info }
+    return $info
+}
+
 function Test-LingoRawMedia {
     param([string]$Path,$Format)
-    if(-not [IO.File]::Exists($Path) -or ([IO.FileInfo]::new($Path)).Length -le 0){return $false}
     try{
-        $json=& $script:ffprobePath -v error -show_entries 'stream=codec_type:stream_disposition=attached_pic' -of json $Path 2>$null | Out-String
-        if($LASTEXITCODE -ne 0){return $false}
-        $streams=@(($json | ConvertFrom-Json).streams)
+        $probe = Get-LingoRawMediaProbe -Path $Path
+        if (-not $probe.streams) { return $false }
+        $streams = @($probe.streams)
         if($Format.vcodec -and $Format.vcodec -ne 'none' -and -not @($streams | Where-Object { $_.codec_type -eq 'video' -and $_.disposition.attached_pic -ne 1 }).Count){return $false}
         if($Format.acodec -and $Format.acodec -ne 'none' -and -not @($streams | Where-Object codec_type -eq 'audio').Count){return $false}
         return $streams.Count -gt 0
@@ -178,8 +210,17 @@ function Get-LingoRawMedia {
             if([IO.File]::Exists((Join-Path $LegacyDirectory $candidate)) -and -not [IO.File]::Exists($path)){[IO.File]::Copy((Join-Path $LegacyDirectory $candidate),$path)}
         }
     }
-    [void](Write-LingoJson -Path $manifestPath -Value @{signature=$signature;descriptor=$descriptor;directory=$directory;complete=$false} -Depth 15)
-    if(Test-LingoRawMedia -Path $path -Format $Format){Set-LingoObjectField $script:currentAsset 'reusedRaw' $true;return @{path=$path;format=$Format}}
+    if (Test-LingoRawMedia -Path $path -Format $Format) {
+        if (-not $manifest.complete -or $manifest.signature -cne $signature -or $manifest.path -cne $path) {
+            [void](Write-LingoJson -Path $manifestPath -Value @{ signature=$signature; descriptor=$descriptor; directory=$directory; complete=$true; path=$path } -Depth 15)
+        }
+        Set-LingoObjectField $script:currentAsset 'reusedRaw' $true
+        return @{path=$path;format=$Format}
+    }
+    if ($manifest.complete -or $manifest.signature -cne $signature -or $manifest.directory -cne $directory) {
+        [void](Write-LingoJson -Path $manifestPath -Value @{ signature=$signature; descriptor=$descriptor; directory=$directory; complete=$false } -Depth 15)
+    }
+    [void]$script:rawMediaProbes.Remove($path)
     $formatId=[string]$Format.format_id
     $build={param($loadedPath) Assert-LingoRawMetadata -FormatId $formatId -ExpectedSignature $signature; (Get-BaseArguments $CookieFile)+@('--load-info-json',$loadedPath,'--no-playlist','--no-simulate','--continue','--part','--concurrent-fragments','4','--abort-on-unavailable-fragments','--fixup','never','--progress','--progress-template','download:__LINGO_PROGRESS__%(progress._percent_str)s|%(progress.speed)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.eta)s','--no-quiet','--no-write-subs','--no-write-auto-subs','--paths',$directory,'--output','media.%(ext)s','--format',$formatId)}.GetNewClosure()
     $result=Invoke-LingoCachedTransfer -BuildArguments $build -Url $Url -CookieFile $CookieFile -Directory $ItemDirectory -InfoPath $InfoPath
@@ -191,19 +232,57 @@ function Get-LingoRawMedia {
     return @{path=$path;format=$Format}
 }
 function Invoke-LingoMediaProcessing {
-    param([string[]]$Arguments,[string]$Phase,[string]$Executable)
+    param([string[]]$Arguments,[string]$Phase,[string]$Executable,[string]$Message)
     Assert-LingoTransferAllowed -ControlPath $script:controlPath
     $lease=$null
     try{
         $lease=Enter-LingoTransferSlot -StoreRoot $script:storeRoot -Kind processing -ControlPath $script:controlPath -OnWait { Set-TransferPhase 'waiting_capacity'; $script:status.message='等待媒体处理';Stop-TransferRates;Save-ResourceStatus }
         Reset-TransferStatus;Set-TransferPhase $Phase;Stop-TransferRates
-        $script:status.message=if($Phase -eq 'merge' -and $script:currentAsset.type -eq 'audio'){'正在无损提取音轨'}elseif($Phase -eq 'merge'){'正在合并视频和音轨'}else{'正在转换资源'}
+        $script:status.message=if($Message){$Message}elseif($Phase -eq 'merge' -and $script:currentAsset.type -eq 'audio'){'正在无损提取音轨'}elseif($Phase -eq 'merge'){'正在合并视频和音轨'}else{'正在转换资源'}
         Save-ResourceStatus -Force
         $executable=if($Executable){$Executable}else{Join-Path ([string]$config.ffmpegDirectory) 'ffmpeg.exe'}
         if(-not [IO.File]::Exists($executable)){throw 'ffmpeg 不存在。'}
         $result=Invoke-LingoYtDlpAttempt -Arguments $Arguments -Executable $executable -Processing
         if($result.code -ne 0){throw ('媒体处理失败，退出代码 '+$result.code+'：'+$result.error)}
     }finally{if($lease){Exit-LingoTransferSlot -Lease $lease}}
+}
+function Add-LingoRadioCover {
+    param([string]$InfoPath, [string]$ItemDirectory, [string]$AudioPath, [string]$Extension)
+    if (-not $config.singleEntry.radioCoverThumbnails -and -not $script:resolvedInfo.thumbnails) { return $AudioPath }
+    $coverOutput = 'radio-cover.%(ext)s'
+    $coverFiles = @(Get-ChildItem -LiteralPath $ItemDirectory -Filter 'radio-cover.*' -File)
+    $coveredAudio = [IO.Path]::ChangeExtension($AudioPath, "covered.$Extension")
+    try {
+        if (-not $coverFiles.Count) {
+            $arguments = (Get-BaseArguments $null) + @('--load-info-json',$InfoPath,'--no-playlist','--skip-download',
+                '--no-simulate','--no-write-subs','--no-write-auto-subs','--write-thumbnail','--no-update',
+                '--socket-timeout','8','--retries','0','--paths',$ItemDirectory,'--output',$coverOutput)
+            $lease = Enter-LingoTransferSlot -StoreRoot $script:storeRoot -Kind download -ControlPath $script:controlPath
+            try {
+                $result = Invoke-LingoYtDlpAttempt -Arguments $arguments
+            } finally { Exit-LingoTransferSlot -Lease $lease }
+            if ($result.code -ne 0) { throw ('封面下载失败：' + $result.error) }
+            $coverFiles = @(Get-ChildItem -LiteralPath $ItemDirectory -Filter 'radio-cover.*' -File)
+        }
+        $coverPath = $coverFiles | Where-Object { $_.Extension -in @('.jpg','.jpeg','.png','.webp') } |
+            Select-Object -First 1 -ExpandProperty FullName
+        if (-not $coverPath) { throw '没有取得 Radio France 封面。' }
+        $embedArguments = @('-nostdin','-hide_banner','-loglevel','error','-y','-i',$AudioPath,'-i',$coverPath,
+            '-map','0:a:0','-map','1:v:0','-c:a','copy','-c:v','mjpeg','-q:v','2','-disposition:v:0','attached_pic')
+        if ($Extension -eq 'mp3') {
+            $embedArguments += @('-id3v2_version','3','-metadata:s:v:0','comment=Cover (front)')
+        } else {
+            $embedArguments += @('-movflags','+faststart')
+        }
+        Invoke-LingoMediaProcessing -Phase convert -Message '正在嵌入播客封面' -Arguments ($embedArguments + @($coveredAudio))
+        Test-AssetOutput -Path $coveredAudio -Type audio
+        [IO.File]::Delete($AudioPath)
+        return $coveredAudio
+    } catch {
+        Assert-LingoTransferAllowed -ControlPath $script:controlPath
+        Write-LingoIoDiagnostic -Path $AudioPath -Operation 'radio_cover' -Message $_.Exception.Message
+        return $AudioPath
+    }
 }
 function Get-LingoOriginalAudioExtension {
     param($Format)
@@ -220,27 +299,50 @@ function Get-LingoOriginalAudioExtension {
 function Invoke-LingoAssetPipeline {
     param($Plan,$Asset,[string]$Url,[string]$CookieFile,[string]$AssetDirectory,[string]$ItemDirectory)
     $infoPath=Get-LingoDownloadInfoPath -Url $Url -CookieFile $CookieFile -Directory $ItemDirectory
-    $expectedExtension=switch($Asset.type){'video'{[string]$config.container}'audio'{if ((Get-LingoField $Asset 'outputFormat' 'mp3') -eq 'original') { Get-LingoOriginalAudioExtension (Get-LingoSourceFormat -Info $script:resolvedInfo -FormatId $Asset.formatId) } else { 'mp3' }}default{[string](Get-LingoField $Asset 'subtitleFormat' $config.subtitleFormat)}}
+    $radioAudio = $Asset.type -eq 'audio' -and (Get-UrlSite $Url) -eq 'radiofrance'
+    $outputFormat = if ($Asset.type -eq 'audio') { [string](Get-LingoField $Asset 'outputFormat' 'mp3') }
+        else { [string](Get-LingoField $Asset 'subtitleFormat' $config.subtitleFormat) }
+    $expectedExtension = switch ($Asset.type) {
+        'video' { [string]$config.container }
+        'audio' {
+            if ($outputFormat -eq 'original') {
+                Get-LingoOriginalAudioExtension (Get-LingoSourceFormat -Info $script:resolvedInfo -FormatId $Asset.formatId)
+            } else { $outputFormat }
+        }
+        default { $outputFormat }
+    }
     $outputPath=Join-Path $AssetDirectory ('media.'+$expectedExtension)
     $processingOutput=Join-Path $AssetDirectory ('media.processing.'+$expectedExtension)
-    if([IO.File]::Exists($outputPath)) {try{Test-AssetOutput -Path $outputPath -Type $Asset.type -Format ([string](Get-LingoField $Asset 'subtitleFormat' $config.subtitleFormat));return $outputPath}catch{}}
+    if(-not $radioAudio -and [IO.File]::Exists($outputPath)) {try{Test-AssetOutput -Path $outputPath -Type $Asset.type -Format $outputFormat;return $outputPath}catch{}}
     if($Asset.type -eq 'subtitle'){
-        $timedFormat = if ($expectedExtension -eq 'docx') { 'srt' } else { $expectedExtension }
-        $timedPath = $null
-        $sourceFlag=if($Asset.source -eq 'auto'){'--write-auto-subs'}else{'--write-subs'}
-        $excludeFlag=if($Asset.source -eq 'auto'){'--no-write-subs'}else{'--no-write-auto-subs'}
+        $timedFormat = if ($expectedExtension -in @('txt', 'docx')) { 'srt' } else { $expectedExtension }
+        $inputKey = "$ItemDirectory|$($Asset.source)|$($Asset.rawKey)|"
+        $timedKey = $inputKey + $timedFormat
+        $transcriptKey = $inputKey + 'radio-transcript'
+        $timedPath = $script:subtitleInputs[$timedKey]
+        $rawTranscript = $script:subtitleInputs[$transcriptKey]
         $languageRegex='^'+[regex]::Escape([string]$Asset.rawKey)+'$'
-        $build={param($loadedPath) (Get-BaseArguments $CookieFile)+@('--load-info-json',$loadedPath,'--no-playlist','--no-simulate','--continue','--part','--skip-download',$sourceFlag,$excludeFlag,'--sub-langs',$languageRegex,'--sub-format',($timedFormat+'/best'),'--paths',$AssetDirectory,'--output','subtitle.%(ext)s')}.GetNewClosure()
-        $result=Invoke-LingoCachedTransfer -BuildArguments $build -Url $Url -CookieFile $CookieFile -Directory $ItemDirectory -InfoPath ([ref]$infoPath)
-        if($result.code -ne 0){throw ('字幕下载失败：'+$result.error)}
-        if ((Get-UrlSite $Url) -eq 'radiofrance' -and $Asset.source -eq 'provided') {
-            $variants = Get-LingoField (Get-LingoField $script:resolvedInfo 'subtitles') ([string]$Asset.rawKey)
-            $transcript = @($variants | Where-Object { Test-LingoRadioTranscriptVariant $_ }).Count -gt 0
-            if ($transcript) {
-                $rawTranscript = Join-Path $AssetDirectory ('subtitle.' + [string]$Asset.rawKey + '.json')
-                if (-not [IO.File]::Exists($rawTranscript)) { throw '没有取得 Radio France 官方转录。' }
+        if (-not [IO.File]::Exists($timedPath)) {
+            $timedPath = $null
+            if (-not [IO.File]::Exists($rawTranscript)) {
+                $rawTranscript = $null
+                $sourceFlag=if($Asset.source -eq 'auto'){'--write-auto-subs'}else{'--write-subs'}
+                $excludeFlag=if($Asset.source -eq 'auto'){'--no-write-subs'}else{'--no-write-auto-subs'}
+                $build={param($loadedPath) (Get-BaseArguments $CookieFile)+@('--load-info-json',$loadedPath,'--no-playlist','--no-simulate','--continue','--part','--skip-download',$sourceFlag,$excludeFlag,'--sub-langs',$languageRegex,'--sub-format',($timedFormat+'/best'),'--paths',$AssetDirectory,'--output','subtitle.%(ext)s')}.GetNewClosure()
+                $result=Invoke-LingoCachedTransfer -BuildArguments $build -Url $Url -CookieFile $CookieFile -Directory $ItemDirectory -InfoPath ([ref]$infoPath)
+                if($result.code -ne 0){throw ('字幕下载失败：'+$result.error)}
+                if ((Get-UrlSite $Url) -eq 'radiofrance' -and $Asset.source -eq 'provided') {
+                    $variants = Get-LingoField (Get-LingoField $script:resolvedInfo 'subtitles') ([string]$Asset.rawKey)
+                    if (@($variants | Where-Object { Test-LingoRadioTranscriptVariant $_ }).Count -gt 0) {
+                        $rawTranscript = Join-Path $AssetDirectory ('subtitle.' + [string]$Asset.rawKey + '.json')
+                        if (-not [IO.File]::Exists($rawTranscript)) { throw '没有取得 Radio France 官方转录。' }
+                    }
+                }
+            }
+            if ($rawTranscript) {
                 $timedPath = Join-Path $AssetDirectory ('subtitle.transcript.' + $timedFormat)
                 Convert-LingoRadioTranscript -SourcePath $rawTranscript -DestinationPath $timedPath -Format $timedFormat
+                $script:subtitleInputs[$transcriptKey] = $rawTranscript
             }
         }
         if (-not $timedPath) {
@@ -268,15 +370,22 @@ function Invoke-LingoAssetPipeline {
                 $timedPath = $converted
             }
         }
-        if ($expectedExtension -eq 'docx') {
+        if ($expectedExtension -in @('txt', 'docx')) {
             Assert-LingoTransferAllowed -ControlPath $script:controlPath
-            Convert-LingoSubtitleToWord -SourcePath $timedPath -DestinationPath $processingOutput
-            Assert-LingoSubtitleWordDocument -Path $processingOutput
+            if ($expectedExtension -eq 'txt') {
+                $sentences = @(Get-LingoSubtitleSentences -SourcePath $timedPath)
+                if (-not $sentences.Count) { throw '所选字幕没有可导出到 TXT 的正文。' }
+                [IO.File]::WriteAllLines($processingOutput, [string[]]$sentences, [Text.UTF8Encoding]::new($false))
+            } else {
+                Convert-LingoSubtitleToWord -SourcePath $timedPath -DestinationPath $processingOutput
+            }
+            Test-AssetOutput -Path $processingOutput -Type 'subtitle' -Format $expectedExtension
             [IO.File]::Copy($processingOutput, $outputPath, $true)
         } else {
             Test-AssetOutput -Path $timedPath -Type 'subtitle' -Format $timedFormat
             [IO.File]::Copy($timedPath, $outputPath, $true)
         }
+        $script:subtitleInputs[$timedKey] = $timedPath
         return $outputPath
     }
     $formats=Get-LingoSelectedFormats -Expression ([string]$Asset.formatId) -InfoPath $infoPath -CookieFile $CookieFile
@@ -286,15 +395,44 @@ function Invoke-LingoAssetPipeline {
     if($Asset.type -eq 'audio'){
         if($rawMedia.Count -ne 1){throw '独立音轨包含多个原始格式。'}
         $raw = $rawMedia[0]
-        $original = (Get-LingoField $Asset 'outputFormat' 'mp3') -eq 'original'
+        $original = $outputFormat -eq 'original'
+        $aacOutput = $outputFormat -in @('aac', 'm4a')
         $pure = (Get-LingoField $raw.format 'vcodec') -eq 'none'
         $rawExtension = [IO.Path]::GetExtension([string]$raw.path).TrimStart('.')
-        if ($pure -and $rawExtension -eq $expectedExtension -and ($original -or ($expectedExtension -eq 'mp3' -and (Get-LingoField $raw.format 'acodec') -match '^mp3'))) {
+        $audioCodec = [string](Get-LingoField $raw.format 'acodec')
+        if ($radioAudio -or $aacOutput) {
+            $probe = Get-LingoRawMediaProbe -Path $raw.path
+            if (-not $probe) { throw '无法识别原始音频格式。' }
+            $audioStream = $probe.streams | Where-Object codec_type -EQ 'audio' | Select-Object -First 1
+            if (-not $audioStream.codec_name) { throw '未找到可转换的音轨。' }
+            $audioCodec = [string]$audioStream.codec_name
+            if ($original -and $audioCodec -eq 'aac') {
+                $expectedExtension = 'm4a'
+                $outputPath = Join-Path $AssetDirectory 'media.m4a'
+                $processingOutput = Join-Path $AssetDirectory 'media.processing.m4a'
+                $rawExtension = if ($probe.format.format_name -split ',' -contains 'm4a') { 'm4a' } else { 'aac' }
+            }
+        }
+        if ($aacOutput) {
+            $arguments = @('-nostdin','-hide_banner','-loglevel','error','-y','-i',[string]$raw.path,'-map','0:a:0','-vn','-sn','-dn')
+            # ADTS can carry only supported AAC profiles. Use AAC-LC for other source codecs or profiles.
+            $copy = $audioCodec -eq 'aac' -and ($outputFormat -eq 'm4a' -or $probe.format.format_name -eq 'aac' -or
+                $audioStream.profile -in @('Main', 'LC', 'SSR', 'LTP', 'HE-AAC', 'HE-AACv2'))
+            if ($copy) { $arguments += @('-c:a','copy') }
+            else { $arguments += @('-c:a','aac','-profile:a','aac_low','-b:a','192k') }
+            if ($outputFormat -eq 'aac') { $arguments += @('-f','adts') }
+            else { $arguments += @('-movflags','+faststart') }
+            $phase = if ($copy) { 'merge' } else { 'convert' }
+            Invoke-LingoMediaProcessing -Phase $phase -Arguments ($arguments + @($processingOutput))
+        } elseif ($pure -and $rawExtension -eq $expectedExtension -and ($original -or ($expectedExtension -eq 'mp3' -and $audioCodec -match '^mp3'))) {
             [IO.File]::Copy([string]$raw.path, $processingOutput, $true)
         } elseif ($original) {
             Invoke-LingoMediaProcessing -Phase merge -Arguments @('-nostdin','-hide_banner','-loglevel','error','-y','-i',[string]$raw.path,'-map','0:a:0','-vn','-sn','-dn','-c:a','copy',$processingOutput)
         } else {
             Invoke-LingoMediaProcessing -Phase convert -Arguments @('-nostdin','-hide_banner','-loglevel','error','-y','-i',[string]$raw.path,'-map','0:a:0','-vn','-c:a','libmp3lame','-q:a','0',$processingOutput)
+        }
+        if ($radioAudio -and $expectedExtension -in @('mp3', 'm4a')) {
+            $processingOutput = Add-LingoRadioCover -InfoPath $infoPath -ItemDirectory $ItemDirectory -AudioPath $processingOutput -Extension $expectedExtension
         }
     }else{
         $video=@($rawMedia | Where-Object {$_.format.vcodec -and $_.format.vcodec -ne 'none'} | Select-Object -First 1)
@@ -308,7 +446,7 @@ function Invoke-LingoAssetPipeline {
         $arguments+=@($processingOutput)
         Invoke-LingoMediaProcessing -Phase merge -Arguments $arguments
     }
-    Test-AssetOutput -Path $processingOutput -Type $Asset.type -Format ([string](Get-LingoField $Asset 'subtitleFormat' $config.subtitleFormat))
+    Test-AssetOutput -Path $processingOutput -Type $Asset.type -Format $outputFormat
     if([IO.File]::Exists($outputPath)){[IO.File]::Move($outputPath,($outputPath+'.invalid-'+[guid]::NewGuid().ToString('N').Substring(0,8)))} 
     [IO.File]::Move($processingOutput,$outputPath)
     return $outputPath

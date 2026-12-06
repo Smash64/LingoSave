@@ -44,6 +44,8 @@ input:focus,select:focus,button:focus-visible{outline:2px solid #80a892;outline-
 .section-head{display:flex;align-items:flex-start;gap:15px;margin-bottom:22px}
 .section-head h2{font-size:15px;line-height:1.4;margin:0 0 4px;letter-spacing:-.02em}
 .section-head p{font-size:11px;color:#9aa198;margin:0}
+[aria-labelledby="batch-links-title"] .section-head{margin-bottom:0}
+#supported-site-list{margin-top:0}
 .url-row,.save-row{display:flex;gap:10px}
 .url-row input,.field input,.field select{height:42px;width:100%;background:#fff;border:1px solid #dfe5dd;border-radius:9px;color:var(--text);font-size:12px;padding:0 13px}
 .url-row input{flex:1;min-width:0}
@@ -403,4 +405,21 @@ to{opacity:1;transform:translateY(0)}
 .video-choice{display:flex;align-items:center;gap:10px;cursor:pointer}.video-choice input{width:17px;height:17px;flex-shrink:0;accent-color:var(--green)}.video-choice-toolbar{display:flex;gap:10px;margin-bottom:12px}
 
 .batch-input-status{display:flex;flex-direction:column;gap:4px}
-.batch-input-actions{display:grid;gap:8px;min-width:112px}
+.batch-input-actions{display:flex;gap:8px;flex-shrink:0}
+
+.library-panel>summary{cursor:pointer;font-size:14px;font-weight:700}
+.library-panel[open]>summary{margin-bottom:13px}
+.library-controls{display:flex;align-items:flex-end;flex-wrap:wrap;gap:10px;margin:0 0 11px}
+.library-controls .field{flex:1 1 200px;min-width:0}
+.library-controls .history-filter{min-height:32px;margin:0;align-self:flex-end}
+.library-controls .button{min-height:34px}
+.library-card summary{cursor:pointer;overflow-wrap:anywhere}
+.library-item-details{margin-top:8px}
+.library-item-details .batch-entry-list{margin-top:5px}
+.library-item-details>summary{color:var(--green);font-size:11px}
+.library-playlist-action{margin-top:4px}
+.library-badge{display:inline-block;margin:4px 0 0;padding:3px 8px;min-height:24px;border:1px solid var(--line);border-radius:5px;background:var(--surface-soft);color:var(--green);font-size:10px;text-align:left;cursor:pointer}
+.library-badge.is-missing{color:#a34c3a}
+.library-badge:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.video-choice-toolbar:has(#choose-unarchived:not([hidden])){display:flex;flex-wrap:wrap;gap:8px}
+@media(prefers-color-scheme:dark){.library-badge.is-missing{color:#e1a597}}

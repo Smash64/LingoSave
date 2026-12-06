@@ -16,9 +16,14 @@ $script:jobsRoot = Split-Path -Parent $script:parentPath
 $script:controlPath = Join-Path $script:jobsRoot "$($config.id).control.json"
 $script:childRoot = Join-Path $script:jobsRoot "$($config.id).children"
 $script:planPath = Join-Path $script:childRoot 'entries.json'
-$script:active = @{}
+$script:active = [ordered]@{}
 $script:entries = [Collections.ArrayList]::new()
-$script:started = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$script:entriesByUrl = [Collections.Generic.Dictionary[string,Collections.Generic.List[object]]]::new([StringComparer]::Ordinal)
+$script:discoveredUrls = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$script:pending = [Collections.Generic.Queue[object]]::new()
+$script:retryUrls = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($url in $config.retryUrls) { [void]$script:retryUrls.Add([string]$url) }
+$script:itemIndices = [Collections.Generic.Dictionary[string,Collections.Generic.List[int]]]::new([StringComparer]::Ordinal)
 $script:lastSave = [DateTime]::MinValue
 $script:cookieMarker = Join-Path $script:jobsRoot "$($config.id).cookie-temp.json"
 $script:extractorPid = Join-Path $script:jobsRoot "$($config.id).media.pid.json"
@@ -34,34 +39,73 @@ function Save-CoordinatorStatus {
     if (-not $Force -and ([DateTime]::UtcNow-$script:lastSave).TotalMilliseconds -lt 300) { return }
     if (Write-LingoJson -Path $script:parentPath -Value $script:status -Depth 30 -BestEffort:(-not $Force)) { $script:lastSave=[DateTime]::UtcNow }
 }
+function Add-CoordinatorItemIndex {
+    param([string]$Url, [int]$Index)
+    if (-not $script:itemIndices.ContainsKey($Url)) {
+        $script:itemIndices[$Url] = [Collections.Generic.List[int]]::new()
+    }
+    $script:itemIndices[$Url].Add($Index)
+}
+function Reset-CoordinatorItemIndex {
+    $script:itemIndices.Clear()
+    for ($i = 0; $i -lt $script:status.items.Count; $i++) {
+        Add-CoordinatorItemIndex -Url ([string]$script:status.items[$i].url) -Index $i
+    }
+}
 function Merge-CoordinatorItem {
     param($Item)
-    for($i=0;$i -lt $script:status.items.Count;$i++){
-        $old=$script:status.items[$i]
-        if([string]$old.url -ceq [string]$Item.url -and [string]$old.id -ceq [string]$Item.id -and (Test-LingoPlaylistScope -First $old -Second $Item)){$script:status.items[$i]=$Item;return}
+    $url = [string]$Item.url
+    $indices = $script:itemIndices[$url]
+    $placeholders = [Collections.Generic.List[int]]::new()
+    foreach ($i in $indices) {
+        $old = $script:status.items[$i]
+        if (-not (Test-LingoPlaylistScope -First $old -Second $Item)) { continue }
+        if ([string]$old.id -ceq [string]$Item.id) {
+            $script:status.items[$i] = $Item
+            return
+        }
+        # Flat playlist IDs may be extractor aliases. Replace only untouched queued placeholders.
+        if ((-not $old.id -and $old.status -eq 'failed') -or ($old.status -eq 'queued' -and @($old.assets).Count -eq 0)) {
+            $placeholders.Add($i)
+        }
     }
-    # Flat playlist IDs may be extractor aliases. Replace only untouched queued placeholders.
-    for($i=$script:status.items.Count-1;$i -ge 0;$i--){
-        $old=$script:status.items[$i]
-        if([string]$old.url -ceq [string]$Item.url -and (Test-LingoPlaylistScope -First $old -Second $Item) -and ((-not $old.id -and $old.status -eq 'failed') -or ($old.status -eq 'queued' -and @($old.assets).Count -eq 0))){$script:status.items.RemoveAt($i)}
+    for ($i = $placeholders.Count - 1; $i -ge 0; $i--) {
+        $script:status.items.RemoveAt($placeholders[$i])
     }
-    [void]$script:status.items.Add($Item)
+    if ($placeholders.Count) { Reset-CoordinatorItemIndex }
+    $index = $script:status.items.Add($Item)
+    Add-CoordinatorItemIndex -Url $url -Index $index
 }
 function Get-CoordinatorItem {
     param($Entry)
-    $matches=@($script:status.items | Where-Object { [string]$_.url -ceq [string]$Entry.url -and (Test-LingoPlaylistScope -First $_ -Second $Entry) -and ([string]$_.id -ceq [string]$Entry.id -or -not $Entry.id) } | Select-Object -First 1)
-    if($matches.Count){return $matches[0]}
-    $sameUrl=@($script:status.items | Where-Object {[string]$_.url -ceq [string]$Entry.url -and (Test-LingoPlaylistScope -First $_ -Second $Entry)})
-    if($sameUrl.Count -eq 1){return $sameUrl[0]}
-    return $null
+    $sameUrl = $null
+    $matches = 0
+    foreach ($i in $script:itemIndices[[string]$Entry.url]) {
+        $item = $script:status.items[$i]
+        if (-not (Test-LingoPlaylistScope -First $item -Second $Entry)) { continue }
+        if ([string]$item.id -ceq [string]$Entry.id -or -not $Entry.id) { return $item }
+        $sameUrl = $item
+        $matches++
+    }
+    if ($matches -eq 1) { return $sameUrl }
 }
 function Test-CoordinatorFinished {
     param($Item)
     if(-not $Item){return $false}
     if($Item.status -eq 'skipped'){return $true}
     if($Item.status -ne 'completed'){return $false}
+    if ($config.retryUrls -and -not $config.archiveRepairTargets) { return $true }
     $assets=@($Item.assets | Where-Object status -eq 'completed')
-    if($assets.Count){foreach($asset in $assets){if(-not $asset.path -or -not [IO.File]::Exists([string]$asset.path)){return $false}};return $true}
+    if ($assets.Count) {
+        foreach ($asset in $assets) {
+            if (-not $asset.path -or -not [IO.File]::Exists([string]$asset.path)) { return $false }
+            if ($config.archiveRepairTargets) {
+                try { if ([IO.FileInfo]::new([string]$asset.path).Length -le 0) { return $false } }
+                catch { return $false }
+            }
+        }
+        return $true
+    }
     return ($Item.path -and [IO.File]::Exists([string]$Item.path))
 }
 function Get-CoordinatorHash {
@@ -170,33 +214,70 @@ function Get-CoordinatorMetadata {
 }
 function Add-CoordinatorEntry {
     param($Entry)
-    foreach($old in $script:entries){if([string]$old.url -ceq [string]$Entry.url -and [string]$old.id -ceq [string]$Entry.id -and (Test-LingoPlaylistScope -First $old -Second $Entry)){return}}
-    $shared = @($script:entries | Where-Object { [string]$_.url -ceq [string]$Entry.url -and -not (Test-LingoPlaylistScope -First $_ -Second $Entry) })
-    if ($shared.Count -and -not (Get-LingoField $Entry 'partialScope')) {
+    $url = [string]$Entry.url
+    if (-not $script:entriesByUrl.ContainsKey($url)) {
+        $script:entriesByUrl[$url] = [Collections.Generic.List[object]]::new()
+    }
+    $shared = $false
+    foreach ($old in $script:entriesByUrl[$url]) {
+        $sameScope = Test-LingoPlaylistScope -First $old -Second $Entry
+        if ($sameScope -and [string]$old.id -ceq [string]$Entry.id) { return }
+        if (-not $sameScope) { $shared = $true }
+    }
+    if ($shared -and -not (Get-LingoField $Entry 'partialScope')) {
         $scope = [string](Get-LingoField $Entry 'outputDirectory' ([string]$config.path))
         Set-LingoObjectField $Entry 'partialScope' $scope
     }
     [void]$script:entries.Add($Entry)
+    $script:entriesByUrl[$url].Add($Entry)
+    [void]$script:discoveredUrls.Add($url)
+    [void]$script:discoveredUrls.Add([string]$Entry.sourceUrl)
+    if (-not $script:retryUrls.Count -or $script:retryUrls.Contains($url) -or $script:retryUrls.Contains([string]$Entry.sourceUrl)) {
+        $script:pending.Enqueue($Entry)
+    }
     $prior=Get-CoordinatorItem $Entry
     if(-not $prior){Merge-CoordinatorItem @{id=$Entry.id;url=$Entry.url;sourceUrl=$Entry.sourceUrl;title=$Entry.title;officialPlaylistTitle=$Entry.officialPlaylistTitle;outputDirectory=(Get-LingoField $Entry 'outputDirectory');status='queued';path=$null;error=$null;assets=@();phase='queued'}}
+}
+function Restore-CoordinatorChildren {
+    # A prior child can commit a file after the last parent snapshot was saved.
+    foreach ($entry in $script:entries) {
+        $childPath = Join-Path (Join-Path $script:childRoot (Get-CoordinatorEntryKey $entry)) 'status.json'
+        $child = Read-LingoJson -Path $childPath
+        if ($child) {
+            foreach ($item in $child.items) { Merge-CoordinatorItem $item }
+        }
+    }
 }
 function Update-CoordinatorAggregate {
     param([string]$ControlAction)
     $live=[Collections.Generic.List[object]]::new()
-    foreach($entry in $script:entries){
-        $childPath=Join-Path (Join-Path $script:childRoot (Get-CoordinatorEntryKey $entry)) 'status.json'
-        $child=Read-LingoJson -Path $childPath
-        if($child){foreach($item in @($child.items)){Merge-CoordinatorItem $item};if($script:active.ContainsKey($childPath)){[void]$live.Add($child)}}
+    foreach ($childPath in $script:active.Keys) {
+        $child = Read-LingoJson -Path $childPath
+        if ($child) {
+            foreach ($item in $child.items) { Merge-CoordinatorItem $item }
+            $live.Add($child)
+        }
     }
-    $items=@($script:status.items)
-    $script:status.total=$items.Count
-    $script:status.completed=@($items | Where-Object status -eq 'completed').Count
-    $script:status.failed=@($items | Where-Object {$_.status -in @('failed','partial')}).Count
-    Set-LingoObjectField $script:status 'skipped' @($items | Where-Object status -eq 'skipped').Count
-    $finished=@($items | Where-Object {$_.status -in @('completed','partial','failed','skipped')}).Count
+    $completed = 0
+    $failed = 0
+    $skipped = 0
+    foreach ($item in $script:status.items) {
+        switch ($item.status) {
+            'completed' { $completed++ }
+            'partial' { $failed++ }
+            'failed' { $failed++ }
+            'skipped' { $skipped++ }
+        }
+    }
+    $itemCount = $script:status.items.Count
+    $script:status.total = $itemCount
+    $script:status.completed = $completed
+    $script:status.failed = $failed
+    Set-LingoObjectField $script:status 'skipped' $skipped
+    $finished = $completed + $failed + $skipped
     $fraction=[double]$finished
     foreach($child in $live){if($child.status -notin @('completed','partial','failed','skipped') -and @($child.items | Where-Object {$_.status -notin @('completed','partial','failed','skipped')}).Count -gt 0 -and $null -ne $child.progress){$fraction += [math]::Max(0.0,[math]::Min(1.0,[double]$child.progress))}}
-    $script:status.progress=if($items.Count){[math]::Min(1.0,($fraction/[double]$items.Count))}else{$null}
+    $script:status.progress=if($itemCount){[math]::Min(1.0,($fraction/[double]$itemCount))}else{$null}
     $downloads=@($live | Where-Object {$_.status -eq 'running' -and $_.phase -in @('download','transfer')})
     $processing=@($live | Where-Object {$_.phase -in @('processing','convert','merge','verify')})
     $speed=[double]0;$downloaded=[double]0;$total=[double]0;$allTotals=$true
@@ -226,7 +307,10 @@ function Start-CoordinatorChild {
     $previous=Get-CoordinatorItem $Entry
     $old=Read-LingoJson -Path $childPath
     if($old){foreach($item in @($old.items)){Merge-CoordinatorItem $item};$previous=Get-CoordinatorItem $Entry}
-    $child=($script:status | ConvertTo-Json -Depth 30 -Compress | ConvertFrom-Json)
+    $child = @{}
+    foreach ($property in $script:status.PSObject.Properties) {
+        if ($property.Name -ne 'items') { $child[$property.Name] = $property.Value }
+    }
     $child.items=@(if($previous){$previous});$child.total=1;$child.completed=0;$child.failed=0;$child.status='queued';$child.error=$null;$child.progress=$null;$child.speedBytesPerSecond=$null
     [void](Write-LingoJson -Path $childPath -Value $child -Depth 30)
     $childConfig=($config | ConvertTo-Json -Depth 30 -Compress | ConvertFrom-Json)
@@ -243,6 +327,15 @@ function Start-CoordinatorChild {
     Set-LingoObjectField $childConfig 'partialScope' (Get-LingoField $Entry 'partialScope')
     Set-LingoObjectField $childConfig 'urls' @([string]$Entry.url)
     Set-LingoObjectField $childConfig 'retryUrls' @()
+    if ($Entry.archiveRepairTarget) {
+        Set-LingoObjectField $childConfig 'archiveRepairTargets' @()
+        Set-LingoObjectField $childConfig 'archiveRepairTarget' $Entry.archiveRepairTarget
+        Set-LingoObjectField $childConfig 'preserveRetryDirectory' $true
+    }
+    # Keep an existing item's file layout when recovering a batch or playlist.
+    if ($config.retryUrls -and (@($config.urls).Count -gt 1 -or $selectionSource -cne [string]$Entry.url -or $outputDirectory)) {
+        Set-LingoObjectField $childConfig 'preserveRetryDirectory' $true
+    }
     $revision=[string](Get-LingoField $config.cookieRevisions (Get-CoordinatorSite $Entry.url))
     $metadataPath=Get-LingoMetadataPath -StoreRoot $script:storeRoot -Url $Entry.url -CookieRevision $revision
     Set-LingoObjectField $childConfig 'metadataPath' $metadataPath
@@ -265,17 +358,16 @@ function Start-CoordinatorChild {
 }
 function Start-DiscoveredChildren {
     # Discovery and transfer share the same bounded pipeline, including while a later source resolves.
-    foreach($entry in $script:entries){
-        if($script:active.Count -ge 5){break}
+    while ($script:pending.Count -gt 0 -and $script:active.Count -lt 5) {
         Assert-LingoTransferAllowed -ControlPath $script:controlPath
-        $key=Get-CoordinatorEntryKey $entry
-        if($script:started.Contains($key)){continue}
-        if(@($config.retryUrls).Count -gt 0 -and $config.retryUrls -and [string]$entry.sourceUrl -cnotin @($config.retryUrls) -and [string]$entry.url -cnotin @($config.retryUrls)){continue}
-        if(Test-CoordinatorFinished (Get-CoordinatorItem $entry)){[void]$script:started.Add($key);continue}
-        [void]$script:started.Add($key)
-        try{Start-CoordinatorChild $entry}catch{
-            if(Test-LingoControlException $_){throw}
-            Merge-CoordinatorItem @{id=$entry.id;url=$entry.url;sourceUrl=$entry.sourceUrl;title=$entry.title;officialPlaylistTitle=$entry.officialPlaylistTitle;status='failed';error=$_.Exception.Message;phase='queued';assets=@()}
+        $entry = $script:pending.Dequeue()
+        if (Test-CoordinatorFinished (Get-CoordinatorItem $entry)) { continue }
+        try { Start-CoordinatorChild $entry } catch {
+            if (Test-LingoControlException $_) { throw }
+            Merge-CoordinatorItem @{
+                id=$entry.id;url=$entry.url;sourceUrl=$entry.sourceUrl;title=$entry.title;officialPlaylistTitle=$entry.officialPlaylistTitle
+                outputDirectory=(Get-LingoField $entry 'outputDirectory');status='failed';error=$_.Exception.Message;phase='queued';assets=@()
+            }
         }
     }
 }
@@ -306,21 +398,57 @@ function Sync-CoordinatorChildren {
     }
 }
 try{
+    Reset-CoordinatorItemIndex
     $script:status.status='running';$script:status.error=$null;$script:status.message='正在解析并安排并行下载任务'
     Set-LingoObjectField $script:status 'phase' 'inspect'
     Save-CoordinatorStatus -Force
     $savedPlan=Read-LingoJson -Path $script:planPath
-    if($savedPlan){foreach($entry in @($savedPlan.entries)){Add-CoordinatorEntry $entry};Update-CoordinatorAggregate}
-    $sources=if(@($config.retryUrls).Count -gt 0 -and $config.retryUrls){@($config.retryUrls)}else{@($config.urls)}
+    if ($config.archiveRepairTargets) {
+        $sources = @()
+        foreach ($target in @($config.archiveRepairTargets)) {
+            $entry = @{
+                id = [string]$target.id; title = [string]$target.title; url = [string]$target.url
+                sourceUrl = [string]$target.sourceUrl; officialPlaylistTitle = $target.officialPlaylistTitle
+                partialScope = $target.partialScope; archiveRepairTarget = $target
+            }
+            if ($target.outputDirectory -and [string]$target.outputDirectory -ine [string]$config.path) {
+                $entry.outputDirectory = [string]$target.outputDirectory
+            }
+            $oldEntry = $savedPlan.entries | Where-Object {
+                [string]$_.url -ceq [string]$target.url -and (Test-LingoPlaylistScope -First $_ -Second $target)
+            } | Select-Object -First 1
+            if ($oldEntry.radioCoverThumbnails) { $entry.radioCoverThumbnails = $oldEntry.radioCoverThumbnails }
+            Add-CoordinatorEntry $entry
+        }
+    } else {
+        if ($savedPlan) {
+            foreach ($entry in $savedPlan.entries) { Add-CoordinatorEntry $entry }
+        }
+        $sources=if(@($config.retryUrls).Count -gt 0 -and $config.retryUrls){@($config.retryUrls)}else{@($config.urls)}
+    }
+    if ($script:entries.Count) {
+        Restore-CoordinatorChildren
+        Update-CoordinatorAggregate
+    }
     foreach($source in $sources){
         Assert-LingoTransferAllowed -ControlPath $script:controlPath
-        if(@($script:entries | Where-Object {[string]$_.sourceUrl -ceq [string]$source -or [string]$_.url -ceq [string]$source}).Count){continue}
+        if ($script:discoveredUrls.Contains([string]$source)) { continue }
         $cookieFile=$null
         try{
             $site=Get-CoordinatorSite ([string]$source);$revision=[string](Get-LingoField $config.cookieRevisions $site)
             if($revision){$cookieFile=New-LingoTemporaryCookieFile -Site $site -StoreRoot $script:storeRoot -Revision $revision;[void](Write-LingoJson -Path $script:cookieMarker -Value @{path=$cookieFile})}
             $origin=Get-CoordinatorMetadata -Url ([string]$source) -CookieFile $cookieFile -Revision $revision
-            for($i=$script:status.items.Count-1;$i -ge 0;$i--){$old=$script:status.items[$i];if(-not $old.id -and [string]$old.url -ceq [string]$source -and $old.status -eq 'failed'){$script:status.items.RemoveAt($i)}}
+            $sourceIndices = $script:itemIndices[[string]$source]
+            $removed = $false
+            for ($i = $sourceIndices.Count - 1; $i -ge 0; $i--) {
+                $index = $sourceIndices[$i]
+                $old = $script:status.items[$index]
+                if (-not $old.id -and $old.status -eq 'failed') {
+                    $script:status.items.RemoveAt($index)
+                    $removed = $true
+                }
+            }
+            if ($removed) { Reset-CoordinatorItemIndex }
             if($origin.info._type -in @('playlist','multi_video') -or $null -ne $origin.info.entries){
                 $playlistDirectory = Get-LingoPlaylistDirectory -Config $config -ConfigPath $ConfigPath -SourceUrl ([string]$source) -Info $origin.info
                 foreach($raw in @($origin.info.entries)){
@@ -333,6 +461,9 @@ try{
                     if ($officialTitle) { $entryTitle = $officialTitle }
                     if(-not $url){Merge-CoordinatorItem @{id=$raw.id;url=[string]$source;sourceUrl=[string]$source;title=$entryTitle;officialPlaylistTitle=$officialTitle;status='failed';error='播放列表条目缺少可用视频链接。';assets=@();phase='inspect'};continue}
                     $entry=@{id=[string]$raw.id;title=$entryTitle;officialPlaylistTitle=$officialTitle;url=$url;sourceUrl=[string]$source;outputDirectory=$playlistDirectory}
+                    if ($site -eq 'radiofrance' -and $origin.info.thumbnails) {
+                        $entry.radioCoverThumbnails = $origin.info.thumbnails
+                    }
                     Add-CoordinatorEntry $entry
                     if($raw.formats -and @($raw.formats | Where-Object {$_ -and $_.url}).Count -gt 0){[void](Save-LingoMetadataCache -Path (Get-LingoMetadataPath -StoreRoot $script:storeRoot -Url $url -CookieRevision $revision) -Url $url -CookieRevision $revision -Info $raw -Complete -FetchedAt $origin.fetchedAt)}
                 }
@@ -341,7 +472,7 @@ try{
                 # Rebuild each prior occurrence so shared videos keep their original folder.
                 $restored = @()
                 if (@($config.retryUrls).Count -gt 0 -and $config.retryUrls) {
-                    $restored = @($script:status.items | Where-Object { [string]$_.url -ceq [string]$source })
+                    $restored = @(foreach ($index in $script:itemIndices[[string]$source]) { $script:status.items[$index] })
                 }
                 if ($restored.Count) {
                     foreach ($previous in $restored) {
@@ -371,23 +502,14 @@ try{
             Save-CoordinatorStatus -Force
         }finally{if($cookieFile){Remove-LingoTemporaryCookieFile -Path $cookieFile -StoreRoot $script:storeRoot};if([IO.File]::Exists($script:cookieMarker)){[IO.File]::Delete($script:cookieMarker)}}
     }
-    $pending=[Collections.Generic.Queue[object]]::new()
-    foreach($entry in $script:entries){
-        if(@($config.retryUrls).Count -gt 0 -and $config.retryUrls -and [string]$entry.sourceUrl -cnotin @($config.retryUrls) -and [string]$entry.url -cnotin @($config.retryUrls)){continue}
-        if(-not $script:started.Contains((Get-CoordinatorEntryKey $entry)) -and -not (Test-CoordinatorFinished (Get-CoordinatorItem $entry))){$pending.Enqueue($entry)}
-    }
-    while($pending.Count -gt 0 -or $script:active.Count -gt 0){
+    while ($script:pending.Count -gt 0 -or $script:active.Count -gt 0) {
         Sync-CoordinatorChildren
         $action=Get-LingoControlAction -Path $script:controlPath
         if($action -eq 'cancel'){Assert-LingoTransferAllowed -ControlPath $script:controlPath}
-        while(-not $action -and $pending.Count -gt 0 -and $script:active.Count -lt 5){
-            $entry=$pending.Dequeue()
-            try{Start-CoordinatorChild $entry}catch{Merge-CoordinatorItem @{id=$entry.id;url=$entry.url;sourceUrl=$entry.sourceUrl;title=$entry.title;officialPlaylistTitle=$entry.officialPlaylistTitle;status='failed';error=$_.Exception.Message;phase='queued';assets=@()}}
-            $action=Get-LingoControlAction -Path $script:controlPath
-        }
+        if (-not $action) { Start-DiscoveredChildren }
         Update-CoordinatorAggregate -ControlAction $action
         if($action -eq 'pause' -and $script:active.Count -eq 0){Assert-LingoTransferAllowed -ControlPath $script:controlPath}
-        if($script:active.Count -eq 0 -and $pending.Count -eq 0){break}
+        if($script:active.Count -eq 0 -and $script:pending.Count -eq 0){break}
         Start-Sleep -Milliseconds 180
     }
     Update-CoordinatorAggregate

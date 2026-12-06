@@ -152,7 +152,7 @@ try {
     $afterDuplicate = Read-LingoJson (Join-Path $jobsRoot "$($jobs[0]).worker.pid.json") -ThrowOnError
     Assert-ServerTest ($duplicate.Code -eq 202 -and $afterDuplicate.pid -eq $workerRecords[0].pid) 'repeat resume cannot start a second process for the same task'
     $limit = Invoke-TestApi 'POST' '/api/settings' @{ maxConcurrentDownloads = 2 }
-    Assert-ServerTest ($limit.Code -eq 200 -and $limit.Json.maxConcurrentDownloads -eq 2 -and $limit.Json.defaultDownloadPath -eq $settings.Json.defaultDownloadPath) 'parallel limit changes independently of download directory'
+    Assert-ServerTest ($limit.Code -eq 200 -and $limit.Json.maxConcurrentDownloads -eq 2 -and $limit.Json.defaultDownloadPath -eq $mediaRoot) 'parallel limit changes independently of download directory'
     [void](Invoke-TestApi 'POST' "/api/jobs/$($jobs[0])/pause")
     [void](Wait-TestJob $jobs[0] @('paused'))
     $deletePaused = Invoke-TestApi 'DELETE' "/api/jobs/$($jobs[0])"

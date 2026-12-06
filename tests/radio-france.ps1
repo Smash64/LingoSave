@@ -139,6 +139,13 @@ try {
  & 'E:\ffmpeg\bin\ffmpeg.exe' -hide_banner -loglevel error -i (Join-Path $source 'audio.mp3') -i (Join-Path $source 'cover.jpg') -map '0:a' -map '1:v' -c copy -id3v2_version 3 -disposition:v attached_pic -y (Join-Path $source 'covered.mp3')
  Assert-ServerTest ($LASTEXITCODE-eq 0) 'MP3 fixture carries a real attached picture as Radio France does'
  Move-Item -LiteralPath (Join-Path $source 'covered.mp3') -Destination (Join-Path $source 'audio.mp3') -Force
+ $mislabeledAudio=Join-Path $source 'mislabeled-aac.mp3'
+ & 'E:\ffmpeg\bin\ffmpeg.exe' -hide_banner -loglevel error -f lavfi -i 'sine=frequency=660:duration=1.2' -c:a aac -f mp4 -y $mislabeledAudio
+ Assert-ServerTest ($LASTEXITCODE-eq 0) 'mislabeled AAC-in-MP4 fixture generated'
+ & 'E:\ffmpeg\bin\ffmpeg.exe' -hide_banner -loglevel error -f lavfi -i 'color=c=blue:s=1600x900' -frames:v 1 -threads 1 -y (Join-Path $source 'page-cover.jpg')
+ Assert-ServerTest ($LASTEXITCODE-eq 0) 'full-size page cover fixture generated'
+ & 'E:\ffmpeg\bin\ffmpeg.exe' -hide_banner -loglevel error -f lavfi -i 'color=c=red:s=960x540' -frames:v 1 -threads 1 -y (Join-Path $source 'series-cover.jpg')
+ Assert-ServerTest ($LASTEXITCODE-eq 0) 'fallback series cover fixture generated'
  $transcript=@{transcript=@(
      @{start=0.127;end=0.489;speaker='SPEAKER_01';text='INTERVENANT 1: Écoutez bien.'},
      @{start=0.534;end=1.097;speaker='SPEAKER_02';text='[INTERVENANT 2] Voici la suite.'},
@@ -154,51 +161,202 @@ try {
  $mediaUrl='http://127.0.0.1:'+([IO.File]::ReadAllText($portFile).Trim())+'/audio.mp3'
  $series='https://www.radiofrance.fr/franceculture/podcasts/lingosave-test-series';$single='https://www.radiofrance.fr/franceculture/podcasts/lingosave-test-episode-100001';$second=$series+'?lingosave_episode=episode-2';$aodUrl='https://www.radiofrance.fr/transistor/aod/episode-2'
  $content=@{id='radio-list';title='Radio';expressionCount=2;expressions=@{next=$null;items=@(@{id='episode-1';titleProps=@{href=$single.Replace('https://www.radiofrance.fr/','');title='01 · Écouter'}},@{id='episode-2';duration=1.2;titleProps=@{href='';title='02 · Lecture'}})}}
- $seriesPage='<script>content:'+($content|ConvertTo-Json -Depth 12 -Compress)+'</script>'
+ $visualUrl='https://www.radiofrance.fr/pikapi/images/0b258405-3e1c-449e-8287-8faf825ae1a8'
+ $content.visual=@{src=$visualUrl;width=1800;height=1000}
+ $seriesCover=$mediaUrl.Replace('/audio.mp3','/series-cover.jpg')
+ $seriesPage='<meta property="og:image" content="'+$seriesCover+'"><script>content:'+($content|ConvertTo-Json -Depth 12 -Compress)+'</script>'
  $ld=@{'@type'='AudioObject';contentUrl=$mediaUrl;encodingFormat='mp3';duration='PT1.2S';name='01 · Écouter'}
- $singlePage='<script type="application/ld+json">'+($ld|ConvertTo-Json -Compress)+'</script><script>content:'+(@{id='episode-1';title='01 · Écouter'}|ConvertTo-Json -Compress)+'</script>'
+ $singleContent=@{id='episode-1';title='01 · Écouter';visual=@{src=$visualUrl;width=1600;height=900}}
+ $singlePage='<script type="application/ld+json">'+($ld|ConvertTo-Json -Compress)+'</script><script>content:'+($singleContent|ConvertTo-Json -Depth 4 -Compress)+'</script>'
  $missing='https://www.radiofrance.fr/franceculture/podcasts/lingosave-test-episode-100003'
  $transcriptUrl=$mediaUrl.Replace('/audio.mp3','/transcript.json')
  $data=@{pages=@{};json=@{};transcripts=@{'episode-1'=$transcriptUrl;'episode-2'=$transcriptUrl}}
+ $data.covers=@{
+     ($visualUrl+'/1600x900')=$mediaUrl.Replace('/audio.mp3','/page-cover.jpg')
+     ($visualUrl+'/1800x1000')=$mediaUrl.Replace('/audio.mp3','/missing-cover.jpg')
+ }
  $data.pages[$series]=$seriesPage
  $data.pages[$single]=$singlePage
  $data.pages[$second]=$seriesPage
  $data.pages[$missing]=$singlePage.Replace('episode-1','episode-3').Replace('01 · Écouter','03 · Sans transcription')
  $data.json['https://www.radiofrance.fr/transistor/aod/episode-1']=@{hasTranscript=$true}
- $data.json[$aodUrl]=@{metadata=@{secondLine='02 · Lecture'};sources=@(@{url=$mediaUrl;preset='hifi'});hasTranscript=$true}
+ $data.json[$aodUrl]=@{metadata=@{secondLine='02 · Lecture'};sources=@(@{url=$mediaUrl.Replace('/audio.mp3','/mislabeled-aac.mp3');preset='hifi'});hasTranscript=$true}
  $data.json['https://www.radiofrance.fr/transistor/aod/episode-3']=@{hasTranscript=$false}
+ $expired=$series+'?lingosave_episode=expired'
+ $noSource=$series+'?lingosave_episode=no-source'
+ $failedContent=@{expressions=@{items=@(
+     @{id='expired';isExpired=$true;titleProps=@{href='';title='Expired episode'}},
+     @{id='no-source';titleProps=@{href='';title='No audio episode'}}
+ )}}
+ $failedPage='<script>content:'+($failedContent|ConvertTo-Json -Depth 8 -Compress)+'</script>'
+ $data.pages[$expired]=$failedPage
+ $data.pages[$noSource]=$failedPage
+ $data.json['https://www.radiofrance.fr/transistor/aod/no-source']=404
+ $show='https://www.radiofrance.fr/franceculture/podcasts/lingosave-test-rss'
+ $feed='https://radiofrance-podcast.net/podcast09/lingosave-test.xml'
+ $replay=$show+'/programme-100004'
+ $replayWithoutAod=$show+'/programme-100005'
+ $ambiguous=$show+'/programme-100006'
+ $broadcastId='ca9ce49c-9a76-4b42-9fbd-78bd2df9f4a2'
+ $rssAddress='https://media.radiofrance-podcast.net/podcast09/replay.m4a'
+ $summary='A specific radio production with a matching editorial summary and cast.'
+ $data.pages[$show]="<link rel='alternate' type='application/rss+xml' href='$feed'>"
+ foreach($case in @(
+     @{url=$replay;id='older-version';expired=$true;title='Replay programme'},
+     @{url=$replayWithoutAod;id='missing-aod';expired=$false;title='Replay programme'},
+     @{url=$ambiguous;id='ambiguous-aod';expired=$true;title='Repeated title'}
+ )) {
+     $page=@{id=$case.id;title=$case.title;chapo=$summary;isExpired=$case.expired;concept='old-reference'}
+     $data.pages[$case.url]='<script>content:'+($page|ConvertTo-Json -Compress)+'</script>'
+ }
+ $data.json['https://www.radiofrance.fr/transistor/aod/missing-aod']=404
+ $data.json["https://www.radiofrance.fr/transistor/aod/$broadcastId"]=@{hasTranscript=$true}
+ $data.transcripts[$broadcastId]=$transcriptUrl
+ $data.feeds=@{ $feed=@"
+<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+ <item><title>Replay programme</title><link>https://www.radiofrance.fr</link><description>Programme - $summary</description><guid>$broadcastId</guid><pubDate>Sun, 22 Nov 2026 20:01:00 +0100</pubDate><itunes:duration>01:56:35</itunes:duration><enclosure url="$rssAddress" /></item>
+ <item><title>Replay programme</title><description>Unrelated production with the same title.</description><enclosure url="https://media.radiofrance-podcast.net/podcast09/wrong.m4a" /></item>
+ <item><title>Repeated title</title><description>$summary</description><enclosure url="https://media.radiofrance-podcast.net/podcast09/one.m4a" /></item>
+ <item><title>Repeated title</title><description>$summary</description><enclosure url="https://media.radiofrance-podcast.net/podcast09/two.m4a" /></item>
+</channel></rss>
+"@
+ }
+ $selection='https://www.radiofrance.fr/franceculture/podcasts/selection-lingosave-test'
+ $selectionPage2=$selection+'?p=2'
+ $selectionEpisode1=$selection+'?lingosave_episode=episode-2'
+ $selectionEpisode2=$selectionPage2+'&lingosave_episode=selection-episode-3'
+ $nestedHref=$series.Replace('https://www.radiofrance.fr','')
+ $page1Fixture=@{id='selection-1';title='Curated episodes';expressionCount=3;expressions=@{next='Mg==';prev=$null;items=@(
+     @{id='episode-1';titleProps=@{href=$single;title='01 · Écouter'}},
+     @{id='episode-2';titleProps=@{href=$nestedHref;title='02 · Lecture'}}
+ )}}
+ $page2Fixture=@{id='selection-1';title='Curated episodes';expressionCount=3;expressions=@{next=$null;prev='MA==';items=@(
+     @{id='selection-episode-3';titleProps=@{href=$nestedHref;title='03 · Finale'}}
+ )}}
+ $data.pages[$selection]='<script>content:'+($page1Fixture|ConvertTo-Json -Depth 8 -Compress)+'</script>'
+ $data.pages[$selectionPage2]='<script>content:'+($page2Fixture|ConvertTo-Json -Depth 8 -Compress)+'</script>'
+ $data.pages[$selectionEpisode1]=$data.pages[$selection]
+ $data.pages[$selectionEpisode2]=$data.pages[$selectionPage2]
+ $data.json['https://www.radiofrance.fr/transistor/aod/selection-episode-3']=@{sources=@(@{url=$mediaUrl;preset='hifi'});hasTranscript=$false}
  $fixturePath=Join-Path $testRoot 'pages.json';Write-TestJson $fixturePath $data
  $env:LINGOSAVE_RADIO_TEST_PAGES=$fixturePath;$env:LINGOSAVE_DATA_DIR=$dataRoot;$env:LINGOSAVE_YTDLP_PATH=$fakePath;$env:LINGOSAVE_FFMPEG_DIR='E:\ffmpeg\bin'
  $raw=& $fakePath --no-config --no-colors --no-warnings --flat-playlist --playlist-end 1 --simulate --dump-single-json $series 2>(Join-Path $testRoot 'parser.log')
  if($LASTEXITCODE-ne 0){throw ([IO.File]::ReadAllText((Join-Path $testRoot 'parser.log')))};$parsed=($raw|Out-String)|ConvertFrom-Json
  Assert-ServerTest ($parsed.title-eq'Radio' -and @($parsed.entries).Count-eq 1 -and $parsed.playlist_count-eq 2) 'production parser respects preview limits and retains full series count'
+ foreach($selectionUrl in @($selection,$selectionPage2)){
+     $selectionInfo=(& $fakePath --no-config --no-warnings --flat-playlist --simulate --dump-single-json $selectionUrl|Out-String)|ConvertFrom-Json
+     Assert-ServerTest ($LASTEXITCODE-eq 0 -and $selectionInfo.playlist_count-eq 3 -and (($selectionInfo.entries.url -join '|') -ceq (@($single,$selectionEpisode1,$selectionEpisode2) -join '|'))) 'both selection page URLs expand the whole selection into individual episode URLs'
+ }
+ . (Join-Path $projectRoot 'site-catalog.ps1')
+ foreach ($case in @(
+     @{url=$expired;message='Radio France 已将本集标为不可用，目前无法下载。'},
+     @{url=$noSource;message='Radio France 目前未提供本集音源，节目可能尚未发布或已下架。'},
+     @{url=$ambiguous;message='Radio France 已将本集标为不可用，目前无法下载。'}
+ )) {
+     $errorLog=Join-Path $testRoot 'unavailable.log'
+     $oldPreference=$ErrorActionPreference
+     try {
+         $ErrorActionPreference='Continue'
+         $null=& $fakePath --no-config --no-colors --simulate --dump-single-json $case.url 2>$errorLog
+         $code=$LASTEXITCODE
+     } finally { $ErrorActionPreference=$oldPreference }
+     $log=[IO.File]::ReadAllText($errorLog)
+     $hint=Get-LingoSiteFailureHint -Site radiofrance -Message ("WARNING: yt-dlp version warning"+[Environment]::NewLine+$log)
+     Assert-ServerTest ($code -ne 0 -and $hint -ceq $case.message) "Radio France reports the actual unavailability ($($case.url.Split('=')[-1]))"
+ }
+ foreach($replayUrl in @($replay,$replayWithoutAod)){
+     $replayed=(& $fakePath --no-config --no-warnings --no-colors --simulate --write-subs --dump-single-json $replayUrl|Out-String)|ConvertFrom-Json
+     Assert-ServerTest ($LASTEXITCODE-eq 0 -and $replayed.url-ceq$rssAddress -and $replayed.ext-eq'm4a' -and $replayed.duration-eq 6995 -and $replayed.upload_date-eq'20261122' -and $replayed.subtitles.fr[0].url-ceq$transcriptUrl) 'the official replay matches the programme synopsis and supplies its own transcript'
+ }
  . (Join-Path $projectRoot 'resource-planner.ps1')
  $selectionMap=@{};$selectionMap[$single]=@{mediaId='episode-1';audioFormatIds=@();subtitleTracks=@();explicitAudio=$false;explicitSubtitles=$false}
  $plan=New-LingoResourcePlan -Info ([pscustomobject]@{id='episode-1';title='Radio';lingosave_audio_only=$true;formats=@(@{format_id='radio-audio';url=$mediaUrl;ext='mp3';vcodec='none';acodec='mp3';language='fr'})}) -SourceUrl $single -Config @{parts=@{video=$true;audio=$true;subtitles=$true};audioLanguages=@('de');sourceSelections=$selectionMap}
  Assert-ServerTest (@($plan.assets).Count-eq 1-and$plan.assets[0].type-eq'audio'-and@($plan.issues | Where-Object type -ne 'subtitle').Count-eq 0 -and -not $plan.fallbackVideo) 'default radio audio is retained when a requested transcript is unavailable'
  Start-TestService
+ $curatedPick=@{};$curatedPick[$selectionPage2]=@('selection-episode-3')
+ $curatedJob=Invoke-TestApi 'POST' '/api/jobs' @{urls=@($selectionPage2);parts=@{video=$false;audio=$true;subtitles=$false};path=$mediaRoot;selectedVideos=$curatedPick}
+ Assert-ServerTest ($curatedJob.Code-eq 202) 'download API accepts a selected episode from page two'
+ $curated=Wait-TestJob $curatedJob.Json.job.id @('completed','failed','partial') 30
+ if ($curated.status -ne 'completed') { Write-Host ($curated | ConvertTo-Json -Depth 12) }
+ $curatedAsset=$curated.items[0].assets|Where-Object type -EQ audio
+ $curatedConfig=Read-LingoJson -Path (Join-Path $jobsRoot ($curated.id+'.config.json')) -ThrowOnError
+ $curatedFolder=$curatedConfig.playlistDirectories[0].directory
+ Assert-ServerTest ($curated.status-eq 'completed' -and @($curated.items).Count-eq 1 -and $curated.items[0].id-eq 'selection-episode-3' -and [IO.Path]::GetDirectoryName($curatedFolder)-eq$mediaRoot -and [IO.Path]::GetDirectoryName($curatedAsset.path)-eq$curatedFolder) 'only the chosen second-page episode is saved in the curated playlist folder'
  $preview=Invoke-TestApi 'POST' '/api/preview' @{urls=@($series)};Assert-ServerTest ($preview.Code-eq 202) 'Radio France series accepted by preview API'
  $previewPath=Join-Path (Join-Path $dataRoot 'previews') ($preview.Json.previewId+'.status.json');$deadline=[DateTime]::UtcNow.AddSeconds(20)
  do{$p=Read-LingoJson $previewPath;if($p.status-in@('completed','failed')){break};Start-Sleep -Milliseconds 100}while([DateTime]::UtcNow-lt$deadline)
  Assert-ServerTest ($p.status-eq'completed' -and $p.result.items[0].platform-eq'Radio France' -and $p.result.items[0].mediaType-eq'audio' -and $p.result.items[0].count-eq 2) 'preview identifies radio platform, episode count and audio type'
- $submitted=Invoke-TestApi 'POST' '/api/jobs' @{urls=@($series);parts=@{video=$true;audio=$true;subtitles=$true};quality='best';container='mkv';audioLanguages=@('de');subtitleLanguages=@('fr');path=$mediaRoot};Assert-ServerTest ($submitted.Code-eq 202) 'default three-part settings accept radio without manual toggles'
+ $audioOutputFormats=@('original','mp3','aac','m4a')
+ $submitted=Invoke-TestApi 'POST' '/api/jobs' @{urls=@($series);parts=@{video=$true;audio=$true;subtitles=$true};quality='best';container='mkv';audioLanguages=@('de');audioOutputFormats=$audioOutputFormats;subtitleLanguages=@('fr');path=$mediaRoot}
+ Assert-ServerTest ($submitted.Code-eq 202) 'download API accepts all four audio formats together'
  $job=Wait-TestJob $submitted.Json.job.id @('completed','failed','partial') 55
  if($job.status-ne'completed'){Write-Host ($job|ConvertTo-Json -Depth 12)}
  Assert-ServerTest ($job.status-eq'completed' -and $job.completed-eq 2 -and $job.failed-eq 0) 'real workers finish both a published page and a series AOD-only episode'
  $allAssets=@($job.items|ForEach-Object {$_.assets})
- $assets=@($allAssets | Where-Object type -eq 'audio')
- Assert-ServerTest ($assets.Count-eq 2 -and $allAssets.Count-eq 4 -and @($allAssets|Where-Object status -ne 'completed').Count-eq 0) 'audio and French official subtitles publish together for both Radio France entry types'
+ $audioAssets=@($allAssets | Where-Object type -eq 'audio')
+ $assets=@($audioAssets | Where-Object outputFormat -eq 'original')
+ Assert-ServerTest ($assets.Count-eq 2 -and $audioAssets.Count-eq 8 -and $allAssets.Count-eq 10 -and @($allAssets|Where-Object status -ne 'completed').Count-eq 0) 'all requested audio formats and official subtitles publish for both Radio France entry types'
  foreach($item in $job.items){
-     $audio=$item.assets | Where-Object type -eq 'audio'
+     $audio=$item.assets | Where-Object outputFormat -eq 'original'
      $subtitle=$item.assets | Where-Object type -eq 'subtitle'
      Assert-ServerTest ([IO.Path]::ChangeExtension($audio.path,'srt') -ceq $subtitle.path) 'subtitle path matches its exact audio basename'
      $text=[IO.File]::ReadAllText($subtitle.path)
      Assert-ServerTest ($text.Contains('00:00:00,127 --> 00:00:00,489') -and $text.Contains('Écoutez bien.') -and $text.Contains('Voici la suite.') -and $text.Contains('Un intervenant reste un mot.') -and $text -cnotmatch 'INTERVENANT \d+|SPEAKER_\d+|Ignored invalid time') 'SRT retains official timing and dialogue, strips only speaker labels and skips invalid cues'
  }
- $dirs=@($assets.path|ForEach-Object {[IO.Path]::GetDirectoryName($_)}|Select-Object -Unique);Assert-ServerTest ($dirs.Count-eq 1 -and [IO.Path]::GetFileName($dirs[0])-eq'Radio' -and [IO.Path]::GetDirectoryName($dirs[0])-eq$mediaRoot) 'series files share the automatically named series folder'
- foreach($asset in $assets){Assert-ServerTest ($asset.outputFormat-eq'original' -and (Get-FileHash -LiteralPath $asset.path).Hash -eq (Get-FileHash -LiteralPath (Join-Path $source 'audio.mp3')).Hash) 'default original MP3 is saved byte-for-byte without re-encoding'}
- Assert-ServerTest (@($assets.path|ForEach-Object {[IO.Path]::GetFileName($_)}|Where-Object {$_-notmatch '^0[12] · .+\.mp3$'-or$_-match '\[|\.fr\.mp3$'}).Count-eq 0) 'filenames preserve episode names without IDs or language suffixes'
- foreach($asset in $assets){$probe=& 'E:\ffmpeg\bin\ffprobe.exe' -v error -show_entries 'stream=codec_type:stream_disposition=attached_pic' -of json $asset.path|Out-String;$streams=@(($probe|ConvertFrom-Json).streams);Assert-ServerTest ($LASTEXITCODE-eq 0 -and @($streams|Where-Object codec_type -eq 'audio').Count-eq 1 -and @($streams|Where-Object {$_.codec_type-eq'video' -and $_.disposition.attached_pic-eq 1}).Count-eq 1 -and @($streams|Where-Object {$_.codec_type-eq'video' -and $_.disposition.attached_pic-ne 1}).Count-eq 0) 'original Radio France MP3 retains audio and cover without a real video stream'}
+ $dirs=@($audioAssets.path|ForEach-Object {[IO.Path]::GetDirectoryName($_)}|Select-Object -Unique);Assert-ServerTest ($dirs.Count-eq 1 -and [IO.Path]::GetFileName($dirs[0])-eq'Radio' -and [IO.Path]::GetDirectoryName($dirs[0])-eq$mediaRoot) 'series files share the automatically named series folder'
+ $ffmpeg='E:\ffmpeg\bin\ffmpeg.exe'
+ foreach($item in $job.items){
+     $asset=$item.assets | Where-Object outputFormat -eq 'original'
+     $reference=if($item.id -eq 'episode-1'){Join-Path $source 'audio.mp3'}else{$mislabeledAudio}
+     $expectedExtension=if($item.id -eq 'episode-1'){'.mp3'}else{'.m4a'}
+     $originalHash=& $ffmpeg -v error -i $reference -map '0:a:0' -c:a copy -f hash -
+     $savedHash=& $ffmpeg -v error -i $asset.path -map '0:a:0' -c:a copy -f hash -
+     Assert-ServerTest ($LASTEXITCODE-eq 0 -and $asset.outputFormat-eq'original' -and $savedHash-ceq$originalHash -and [IO.Path]::GetExtension($asset.path)-eq$expectedExtension) 'cover embedding preserves the unmodified audio stream and chooses the right container'
+ }
+ Assert-ServerTest (@($assets.path|ForEach-Object {[IO.Path]::GetFileName($_)}|Where-Object {$_-notmatch '^0[12] · .+\.(mp3|m4a)$'-or$_-match '\[|\.fr\.(mp3|m4a)$'}).Count-eq 0) 'filenames preserve episode names without IDs or language suffixes'
+ foreach($asset in $assets){
+     $probe=& 'E:\ffmpeg\bin\ffprobe.exe' -v error -show_entries 'stream=codec_type,width,height:stream_disposition=attached_pic' -of json $asset.path|Out-String
+     $streams=@(($probe|ConvertFrom-Json).streams)
+     $pictures=@($streams|Where-Object {$_.codec_type-eq'video' -and $_.disposition.attached_pic-eq 1})
+     Assert-ServerTest ($LASTEXITCODE-eq 0 -and @($streams|Where-Object codec_type -eq 'audio').Count-eq 1 -and $pictures.Count-eq 1 -and $streams.Count-eq 2) 'Radio France output contains audio and one attached cover'
+     Assert-ServerTest ($pictures[0].width-eq 960 -and $pictures[0].height-eq 540) 'series downloads fall back to the series webpage image when its full-size cover is missing'
+ }
+ $expectedAudio=@{
+     mp3=@{codec='mp3';container='mp3'}
+     aac=@{codec='aac';container='aac'}
+     m4a=@{codec='aac';container='m4a'}
+ }
+ $nativeAacHash=& $ffmpeg -v error -i $mislabeledAudio -map '0:a:0' -c:a copy -f hash -
+ Assert-ServerTest ($LASTEXITCODE -eq 0 -and $nativeAacHash -match '^SHA256=') 'reference AAC payload was hashed'
+ foreach($item in $job.items){
+     $variants=@($item.assets | Where-Object type -eq 'audio')
+     Assert-ServerTest ((($variants.outputFormat | Sort-Object) -join ',') -ceq 'aac,m4a,mp3,original') "$($item.id) has each selected audio output once"
+     foreach($format in @('mp3','aac','m4a')){
+         $asset=$variants | Where-Object outputFormat -eq $format
+         $probeJson=& 'E:\ffmpeg\bin\ffprobe.exe' -v error -show_entries 'stream=codec_type,codec_name:stream_disposition=attached_pic:format=format_name,duration' -of json $asset.path
+         $probeCode=$LASTEXITCODE
+         $probe=($probeJson | Out-String | ConvertFrom-Json)
+         $audio=@($probe.streams | Where-Object codec_type -eq 'audio')
+         Assert-ServerTest ($probeCode -eq 0 -and [IO.Path]::GetExtension($asset.path) -ceq ".$format" -and
+             ($probe.format.format_name -csplit ',') -ccontains $expectedAudio[$format].container -and
+             $audio.Count -eq 1 -and $audio[0].codec_name -ceq $expectedAudio[$format].codec -and
+             [Math]::Abs([double]$probe.format.duration - 1.2) -lt 0.1) "$($item.id) $format has the expected codec, container and full duration"
+         if($format -eq 'aac'){
+             Assert-ServerTest (@($probe.streams).Count -eq 1) "$($item.id) ADTS contains only the audio stream"
+         } elseif($format -eq 'm4a'){
+             $covers=@($probe.streams | Where-Object { $_.codec_type -eq 'video' -and $_.disposition.attached_pic -eq 1 })
+             Assert-ServerTest ($covers.Count -eq 1) "$($item.id) M4A retains the Radio France cover"
+         }
+         if($item.id -eq 'episode-2' -and $format -in @('aac','m4a')){
+             $hashArgs=@('-v','error','-i',$asset.path,'-map','0:a:0','-c:a','copy')
+             if($format -eq 'aac'){ $hashArgs+=@('-bsf:a','aac_adtstoasc') }
+             $savedAacHash=& $ffmpeg @hashArgs -f hash -
+             Assert-ServerTest ($LASTEXITCODE -eq 0 -and $savedAacHash -ceq $nativeAacHash) "$format remux preserves the source AAC payload"
+         }
+     }
+ }
+ $imageRequests=[IO.File]::ReadAllText((Join-Path $testRoot 'requests.log'))
+ Assert-ServerTest ($imageRequests.Contains('/missing-cover.jpg') -and $imageRequests.Contains('/series-cover.jpg')) 'the full-size and fallback series covers are both requested'
  $inspection=Invoke-TestApi 'POST' '/api/inspect' @{url=$single}
  $inspectionPath=Join-Path (Join-Path $dataRoot 'inspections') ($inspection.Json.inspectionId+'.status.json')
  $deadline=[DateTime]::UtcNow.AddSeconds(20)
@@ -214,12 +372,19 @@ try {
  Assert-ServerTest ($vttText.StartsWith('WEBVTT') -and $vttText.Contains('00:00:00.127 --> 00:00:00.489') -and $vttText -cnotmatch 'INTERVENANT \d+') 'VTT retains millisecond timing and removes speaker labels'
  $existingName=Join-Path $mediaRoot '01 · Écouter.docx'
  [IO.File]::WriteAllText($existingName,'existing sidecar')
- $pairJob=Invoke-TestApi 'POST' '/api/jobs' @{urls=@($single);parts=@{video=$false;audio=$true;subtitles=$true};subtitleLanguages=@('fr');subtitleFormats=@('srt','vtt','docx');path=$mediaRoot}
+ $requestLog = Join-Path $testRoot 'requests.log'
+ $requestsBeforePair = [IO.File]::ReadAllLines($requestLog).Length
+ $pairJob=Invoke-TestApi 'POST' '/api/jobs' @{urls=@($single);parts=@{video=$false;audio=$true;subtitles=$true};subtitleLanguages=@('fr');subtitleFormats=@('srt','vtt','txt','docx');path=$mediaRoot}
  $pair=Wait-TestJob $pairJob.Json.job.id @('completed','failed','partial') 35
+ $transcriptRequests = @([IO.File]::ReadAllLines($requestLog) | Select-Object -Skip $requestsBeforePair | Where-Object { $_ -like 'REQUEST GET /transcript.json status=200*' })
+ Assert-ServerTest ($transcriptRequests.Count -eq 1) 'all four subtitle formats reuse one Radio France transcript download'
  $pairAudio=$pair.items[0].assets | Where-Object type -eq 'audio'
+ $probe=& 'E:\ffmpeg\bin\ffprobe.exe' -v error -select_streams 'v:0' -show_entries 'stream=width,height:stream_disposition=attached_pic' -of json $pairAudio.path|Out-String
+ $picture=($probe|ConvertFrom-Json).streams | Select-Object -First 1
+ Assert-ServerTest ($LASTEXITCODE-eq 0 -and $picture.width-eq 1600 -and $picture.height-eq 900 -and $picture.disposition.attached_pic-eq 1) 'standalone episode embeds its own full-size webpage cover'
  $pairedSubtitles=@($pair.items[0].assets | Where-Object type -eq 'subtitle')
  $pairSubtitle=$pairedSubtitles | Where-Object {$_.path -like '*.docx'}
- Assert-ServerTest ($pairedSubtitles.Count -eq 3 -and @($pairedSubtitles | Where-Object {[IO.Path]::GetFileNameWithoutExtension($_.path) -ne [IO.Path]::GetFileNameWithoutExtension($pairAudio.path)}).Count -eq 0) 'all three subtitle formats publish with the matching audio basename'
+ Assert-ServerTest ($pairedSubtitles.Count -eq 4 -and @($pairedSubtitles | Where-Object {[IO.Path]::GetFileNameWithoutExtension($_.path) -ne [IO.Path]::GetFileNameWithoutExtension($pairAudio.path)}).Count -eq 0) 'all four subtitle formats publish with the matching audio basename'
  Assert-ServerTest ($pair.status -eq 'completed' -and [IO.Path]::ChangeExtension($pairAudio.path,'docx') -ceq $pairSubtitle.path -and [IO.Path]::GetDirectoryName($pairAudio.path) -ne $mediaRoot -and [IO.File]::ReadAllText($existingName) -eq 'existing sidecar') 'standalone episode groups a matching MP3 and Word file even if the original subtitle name exists'
  Add-Type -AssemblyName System.IO.Compression.FileSystem
  $wordPackage=[IO.Compression.ZipFile]::OpenRead($pairSubtitle.path)
@@ -229,6 +394,9 @@ try {
  } finally { $wordPackage.Dispose() }
  $paragraphs=@($doc.GetElementsByTagName('p','http://schemas.openxmlformats.org/wordprocessingml/2006/main') | ForEach-Object InnerText)
  Assert-ServerTest (($paragraphs -join '|') -ceq 'Écoutez bien.|Voici la suite.|Un intervenant reste un mot.') 'Word subtitles put sentences in separate paragraphs without timestamps, indexes or speaker labels'
+ $txtAsset=$pairedSubtitles | Where-Object {$_.path -like '*.txt'}
+ $lines=[IO.File]::ReadAllLines($txtAsset.path, [Text.UTF8Encoding]::new($false,$true))
+ Assert-ServerTest (($lines -join '|') -ceq 'Écoutez bien.|Voici la suite.|Un intervenant reste un mot.') 'UTF-8 TXT contains one sentence per line with no timings or speaker markers'
  $only=Invoke-TestApi 'POST' '/api/jobs' @{urls=@($missing);parts=@{video=$false;audio=$false;subtitles=$true};subtitleLanguages=@('fr');path=$mediaRoot};$skip=Wait-TestJob $only.Json.job.id @('completed','failed','partial') 30
  Assert-ServerTest ($skip.status-eq'completed'-and$skip.skipped-eq 1) 'subtitle-only request skips absent subtitles without downloading radio audio'
  $bad=Invoke-TestApi 'POST' '/api/preview' @{urls=@('https://radiofrance.fr.evil.invalid/franceculture/podcasts/test')};Assert-ServerTest ($bad.Code-eq 400) 'lookalike domains remain rejected'

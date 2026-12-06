@@ -29,6 +29,7 @@ $script:storeRoot = if ($config.storeRoot) { [string]$config.storeRoot } else { 
 $script:cookieMarkerPath = Join-Path $script:jobsRoot "$($config.id).cookie-temp.json"
 $script:mediaPidPath = Join-Path $script:jobsRoot "$($config.id).media.pid.json"
 $script:ffprobePath = [string]$config.ffprobePath
+$script:inspectionMetadata = $null
 $script:partialRoot = Join-Path ([string]$config.path) '.lingosave-partials'
 [void][System.IO.Directory]::CreateDirectory($script:partialRoot)
 $extraPaths = @([string]$config.ffmpegDirectory)
@@ -358,23 +359,37 @@ function Get-BaseArguments {
 
 function Get-InspectionInfo {
     param([string]$Url, [string]$CookieFile, [switch]$Flat, [switch]$NoPlaylist, [switch]$Force)
-    $revision=Get-LingoCookieRevisionForUrl $Url
-    $completePath=Get-LingoMetadataPath -StoreRoot $script:storeRoot -Url $Url -CookieRevision $revision -Mode single
-    if(-not $Force){
-        if($config.prefetchedInfo -and [string]$config.prefetchedCookieRevision -ceq $revision){
-            $candidate=@{version=1;url=$Url;cookieRevision=$revision;fetchedAt=[string]$config.prefetchedAt;complete=$true;info=$config.prefetchedInfo}
-            if(Test-LingoMetadataFresh -Envelope $candidate -Url $Url -CookieRevision $revision -RequireComplete){
-                $candidate.info=Normalize-LingoMediaInfo -Info $candidate.info -SourceUrl $Url
-                [void](Save-LingoMetadataCache -Path $completePath -Url $Url -CookieRevision $revision -Info $candidate.info -Complete -FetchedAt ([string]$candidate.fetchedAt))
-                Set-LingoObjectField $config 'prefetchedInfo' $null
-                return $candidate.info
+    $revision = Get-LingoCookieRevisionForUrl $Url
+    $active = $script:inspectionMetadata
+    if (-not $Force -and $active -and $active.url -ceq $Url -and $active.revision -ceq $revision -and
+        $active.freshUntil -gt [DateTime]::UtcNow) {
+        return $active.info
+    }
+    $script:inspectionMetadata = $null
+    $completePath = Get-LingoMetadataPath -StoreRoot $script:storeRoot -Url $Url -CookieRevision $revision -Mode single
+    if (-not $Force) {
+        $freshUntil = $null
+        $prefetched = $null
+        if ($config.prefetchedInfo -and [string]$config.prefetchedCookieRevision -ceq $revision) {
+            $candidate = @{ version=1; url=$Url; cookieRevision=$revision; fetchedAt=[string]$config.prefetchedAt; complete=$true; info=$config.prefetchedInfo }
+            $freshUntil = Get-LingoMetadataFreshUntil -Envelope $candidate -Url $Url -CookieRevision $revision -RequireComplete
+            if ($freshUntil) { $prefetched = $candidate }
+        }
+        if ($prefetched) { $cached = $prefetched.info }
+        else {
+            $cached = Read-LingoMetadataCache -Path $completePath -Url $Url -CookieRevision $revision -RequireComplete -FreshUntil ([ref]$freshUntil)
+            if (-not $cached -and $config.metadataPath -and [string]$config.metadataPath -ine $completePath) {
+                $cached = Read-LingoMetadataCache -Path ([string]$config.metadataPath) -Url $Url -CookieRevision $revision -RequireComplete -FreshUntil ([ref]$freshUntil)
             }
         }
-        $cached=Read-LingoMetadataCache -Path $completePath -Url $Url -CookieRevision $revision -RequireComplete
-        if($cached){return (Normalize-LingoMediaInfo -Info $cached -SourceUrl $Url)}
-        if($config.metadataPath){
-            $supplied=Read-LingoMetadataCache -Path ([string]$config.metadataPath) -Url $Url -CookieRevision $revision -RequireComplete
-            if($supplied){return (Normalize-LingoMediaInfo -Info $supplied -SourceUrl $Url)}
+        if ($cached) {
+            $info = Normalize-LingoMediaInfo -Info $cached -SourceUrl $Url
+            if ($prefetched) {
+                [void](Save-LingoMetadataCache -Path $completePath -Url $Url -CookieRevision $revision -Info $info -Complete -FetchedAt $prefetched.fetchedAt)
+                Set-LingoObjectField $config 'prefetchedInfo' $null
+            }
+            $script:inspectionMetadata = @{ url=$Url; revision=$revision; freshUntil=$freshUntil; info=$info }
+            return $info
         }
     }
     Set-TransferPhase 'inspect'
@@ -394,7 +409,13 @@ function Get-InspectionInfo {
     if ($result.error -match '(?i)subtitles are only available when logged in|login required.*subtitles|subtitles.*login required') {Set-LingoObjectField $info 'subtitleAvailability' 'login-required'}
     $info=Normalize-LingoMediaInfo -Info $info -SourceUrl $Url
     $complete=$info.id -and $info._type -notin @('playlist','multi_video','url','url_transparent') -and $null -eq $info.entries -and ($info.formats -or $info.url -or $info.subtitles -or $info.automatic_captions)
-    if($complete){[void](Save-LingoMetadataCache -Path $completePath -Url $Url -CookieRevision $revision -Info $info -Complete)}
+    if ($complete) {
+        $saved = Save-LingoMetadataCache -Path $completePath -Url $Url -CookieRevision $revision -Info $info -Complete
+        $freshUntil = Get-LingoMetadataFreshUntil -Envelope $saved -Url $Url -CookieRevision $revision -RequireComplete
+        if ($freshUntil) {
+            $script:inspectionMetadata = @{ url=$Url; revision=$revision; freshUntil=$freshUntil; info=$info }
+        }
+    }
     return $info
 }
 
@@ -433,18 +454,28 @@ function Test-AssetOutput {
             return
         }
         $content = [System.IO.File]::ReadAllText($Path)
+        if ($Format -eq 'txt') {
+            if ([string]::IsNullOrWhiteSpace($content) -or $content -match '(?m)^\s*\d+:\d{2}:\d{2}[,.]\d{3}\s*-->') { throw 'TXT 字幕没有可用的纯文本正文。' }
+            return
+        }
         if ($content.Length -lt 20 -or $content -notmatch '(?m)\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->') { throw '字幕文件没有可识别的时间轴。' }
         if ($Format -eq 'vtt' -and $content -notmatch '^\s*WEBVTT') { throw '字幕不是有效 VTT。' }
         return
     }
     if (-not [System.IO.File]::Exists($script:ffprobePath)) { throw 'ffprobe 不存在。' }
-    $json = & $script:ffprobePath -v error -show_entries 'stream=codec_type:stream_disposition=attached_pic' -of json $Path 2>$null | Out-String
+    $json = & $script:ffprobePath -v error -show_entries 'stream=codec_type,codec_name:stream_disposition=attached_pic:format=format_name' -of json $Path 2>$null | Out-String
     if ($LASTEXITCODE -ne 0 -or -not $json.Trim()) { throw '媒体文件不能通过 ffprobe 校验。' }
-    $streams = @(($json | ConvertFrom-Json).streams)
-    $hasAudio = @($streams | Where-Object { $_.codec_type -eq 'audio' }).Count -gt 0
+    $info = ConvertFrom-Json -InputObject $json
+    $streams = @($info.streams)
+    $audioStreams = @($streams | Where-Object codec_type -EQ 'audio')
+    $hasAudio = $audioStreams.Count -gt 0
     $hasVideo = @($streams | Where-Object { $_.codec_type -eq 'video' -and $_.disposition.attached_pic -ne 1 }).Count -gt 0
     if ($Type -eq 'video' -and (-not $hasVideo -or -not $hasAudio)) { throw '完整视频缺少视频或音频流。' }
     if ($Type -eq 'audio' -and (-not $hasAudio -or $hasVideo)) { throw '独立音轨输出不是纯音频文件。' }
+    if ($Type -eq 'audio' -and $Format -in @('aac', 'm4a')) {
+        if ($audioStreams.Count -ne 1 -or $audioStreams[0].codec_name -ne 'aac' -or
+            ($info.format.format_name -split ',') -notcontains $Format) { throw "音频输出不是有效的 $($Format.ToUpperInvariant()) 文件。" }
+    }
 }
 
 function Move-AssetToDestination {
@@ -476,9 +507,11 @@ function Move-AssetToDestination {
 function Download-Asset {
     param($Plan, $Asset, [string]$Url, [string]$CookieFile, $PreviousAsset, $SourceInfo)
     $record = @{ key = $Asset.key; type = $Asset.type; trackId = (Get-LingoField $Asset 'formatId' (Get-LingoField $Asset 'rawKey')); formatId = (Get-LingoField $Asset 'formatId'); outputFormat = (Get-LingoField $Asset 'outputFormat'); rawKey = (Get-LingoField $Asset 'rawKey'); language = $Asset.language; source = (Get-LingoField $Asset 'source'); status = 'queued'; path = $null; error = $null; stage = 'download'; progress = $null; speedBytesPerSecond = $null; downloadedBytes = $null; totalBytes = $null; etaSeconds = $null }
+    $validationFormat = if ($Asset.type -eq 'audio') { [string](Get-LingoField $Asset 'outputFormat') }
+        else { [string](Get-LingoField $Asset 'subtitleFormat' $config.subtitleFormat) }
     if ($PreviousAsset -and $PreviousAsset.status -eq 'completed' -and $PreviousAsset.path) {
         try {
-            Test-AssetOutput -Path ([string]$PreviousAsset.path) -Type $Asset.type -Format ([string](Get-LingoField $Asset 'subtitleFormat' $config.subtitleFormat))
+            Test-AssetOutput -Path ([string]$PreviousAsset.path) -Type $Asset.type -Format $validationFormat
             $record.status = 'completed'
             $record.stage = 'completed'
             $record.path = [string]$PreviousAsset.path
@@ -533,7 +566,7 @@ function Download-Asset {
     Save-ResourceStatus -Force
     $expectedExtension = switch ($Asset.type) { 'video' { [string]$config.container } 'audio' { [IO.Path]::GetExtension($outputPath).TrimStart('.') } default { [string](Get-LingoField $Asset 'subtitleFormat' $config.subtitleFormat) } }
     $file=[IO.FileInfo]::new($outputPath)
-    Test-AssetOutput -Path $file.FullName -Type $Asset.type -Format ([string](Get-LingoField $Asset 'subtitleFormat' $config.subtitleFormat))
+    Test-AssetOutput -Path $file.FullName -Type $Asset.type -Format $validationFormat
     $title = Get-SafeFilePart ([string]$Plan.title)
     $site = Get-LingoSiteForUrl -Url $Url
     $language = if ($Asset.type -eq 'video' -or $site.mediaType -eq 'audio') { $null } else { Get-LingoFileLanguage $Asset.language }
@@ -545,7 +578,7 @@ function Download-Asset {
         $companion = $null
         if ($Asset.type -eq 'subtitle') {
             $companion = $audio
-            $avoidExtension = 'mp3'
+            $avoidExtension = @('mp3', 'aac', 'm4a')
         } elseif ($Asset.type -eq 'audio' -and -not $audio) {
             $companion = $script:currentItem.assets | Where-Object { $_.type -eq 'subtitle' -and $_.status -eq 'completed' -and [IO.File]::Exists($_.path) } | Select-Object -First 1
             $avoidExtension = @($Plan.assets | Where-Object type -eq 'subtitle' | ForEach-Object subtitleFormat)
@@ -556,7 +589,25 @@ function Download-Asset {
             $exactName = $true
         }
     }
-    $destination = Move-AssetToDestination -SourcePath $file.FullName -Base $base -Extension $expectedExtension -AvoidExtension $avoidExtension -ExactName:$exactName
+    $destination = $null
+    if ($config.archiveRepairTarget) {
+        $archivedAsset = $config.archiveRepairTarget.assets | Where-Object key -CEQ $Asset.key | Select-Object -First 1
+        $directory = if ($script:currentItem.groupedDirectory) { $script:currentItem.groupedDirectory } else { $script:currentItem.outputDirectory }
+        if ($archivedAsset.path) {
+            $originalPath = [IO.Path]::GetFullPath([string]$archivedAsset.path)
+            if ([IO.Path]::GetDirectoryName($originalPath) -ieq $directory -and
+                [IO.Path]::GetExtension($originalPath) -ieq ".$expectedExtension" -and
+                -not [IO.File]::Exists($originalPath) -and -not [IO.Directory]::Exists($originalPath)) {
+                try { [IO.File]::Move($file.FullName, $originalPath); $destination = $originalPath }
+                catch [IO.IOException] {
+                    if (-not [IO.File]::Exists($originalPath) -and -not [IO.Directory]::Exists($originalPath)) { throw }
+                }
+            }
+        }
+    }
+    if (-not $destination) {
+        $destination = Move-AssetToDestination -SourcePath $file.FullName -Base $base -Extension $expectedExtension -AvoidExtension $avoidExtension -ExactName:$exactName
+    }
     $record.path = $destination
     $record.status = 'completed'
     $record.stage = 'completed'
@@ -608,6 +659,9 @@ function Group-CompletedVideoFiles {
 
 function Process-Video {
     param([string]$Url, $Info, [string]$CookieFile, [string]$SourceUrl)
+    if ($config.archiveRepairTarget -and [string]$Info.id -cne [string]$config.archiveRepairTarget.id) {
+        throw '归档节目与当前链接的媒体标识不一致。'
+    }
     $priorMatch = @(Get-PriorItem -Url $Url -Id ([string]$Info.id) -SourceUrl $SourceUrl)
     $prior = if ($priorMatch.Count -gt 0) { $priorMatch[0] } else { $null }
     if ($prior -and $prior.sourceUrl) { $SourceUrl = [string]$prior.sourceUrl }
@@ -641,6 +695,9 @@ function Process-Video {
         $item.path = $prior.path
         if ($prior.groupedDirectory) { $item.groupedDirectory = [string]$prior.groupedDirectory }
     }
+    if ($config.archiveRepairTarget.groupedDirectory) {
+        $item.groupedDirectory = Assert-LingoPlaylistDirectory -BasePath ([string]$config.path) -Directory ([string]$config.archiveRepairTarget.groupedDirectory) -Create
+    }
     Save-ItemRecord -Item $item
     $script:currentItem = $item
     $script:status.currentTitle = $item.title
@@ -652,11 +709,24 @@ function Process-Video {
         if ($item.groupedDirectory) { Group-CompletedVideoFiles -Item $item }
         $plan = New-LingoResourcePlan -Info $Info -Config $config -SourceUrl $Url
         if ($officialTitle) { $plan.title = $officialTitle -replace '(?<=\d)/(?=\d)', '-' }
-        $plannedKeys = @(@($plan.assets | ForEach-Object { [string]$_.key }) + @($plan.issues | ForEach-Object { [string]$_.key }))
-        for ($i = $item.assets.Count - 1; $i -ge 0; $i--) {
-            if ($item.assets[$i].status -ne 'completed' -and [string]$item.assets[$i].key -cnotin $plannedKeys) { $item.assets.RemoveAt($i) }
+        $plannedAssets = $plan.assets
+        $plannedIssues = $plan.issues
+        if ($config.archiveRepairTarget -and -not $config.archiveRepairTarget.wholeEpisode) {
+            $targetKeys = @($config.archiveRepairTarget.assets | ForEach-Object key)
+            $plannedAssets = @($plan.assets | Where-Object { [string]$_.key -cin $targetKeys })
+            $availableKeys = @($plannedAssets | ForEach-Object key)
+            $plannedIssues = @(foreach ($target in $config.archiveRepairTarget.assets) {
+                if ($target.key -cnotin $availableKeys) {
+                    @{ key = $target.key; type = $target.type; status = 'failed'; error = '网站目前没有提供归档设置所需的资源。'; reason = 'missing-resource' }
+                }
+            })
+        } else {
+            $plannedKeys = @(@($plan.assets | ForEach-Object { [string]$_.key }) + @($plan.issues | ForEach-Object { [string]$_.key }))
+            for ($i = $item.assets.Count - 1; $i -ge 0; $i--) {
+                if ($item.assets[$i].status -ne 'completed' -and [string]$item.assets[$i].key -cnotin $plannedKeys) { $item.assets.RemoveAt($i) }
+            }
         }
-        foreach ($asset in $plan.assets) {
+        foreach ($asset in $plannedAssets) {
             Assert-LingoTransferAllowed -ControlPath $script:controlPath
             $old = @()
             if ($prior) { $old = @($prior.assets | Where-Object { [string]$_.key -ceq [string]$asset.key } | Select-Object -First 1) }
@@ -682,18 +752,24 @@ function Process-Video {
                 Save-ResourceStatus -Force
             }
         }
-        foreach ($issue in $plan.issues) {
+        foreach ($issue in $plannedIssues) {
             $issueStatus = Get-LingoField $issue 'status' 'skipped'
             Save-AssetRecord -Item $item -Record @{ key = $issue.key; type = $issue.type; trackId = (Get-LingoField $issue 'formatId' (Get-LingoField $issue 'rawKey')); formatId = (Get-LingoField $issue 'formatId'); rawKey = (Get-LingoField $issue 'rawKey'); language = $issue.language; source = (Get-LingoField $issue 'source'); status = $issueStatus; path = $null; error = $(if ($issueStatus -eq 'failed') { $issue.error } else { $null }); message = $issue.error; reason = (Get-LingoField $issue 'reason' 'missing-resource') }
         }
-        Group-CompletedVideoFiles -Item $item
+        if (-not $config.preserveRetryDirectory -or $item.groupedDirectory -or
+            -not @($prior.assets | Where-Object { $_.status -eq 'completed' -and $_.path }).Count) {
+            Group-CompletedVideoFiles -Item $item
+        }
         $bad = @($item.assets | Where-Object { $_.status -eq 'failed' }).Count
         $goodCount = @($item.assets | Where-Object { $_.status -eq 'completed' }).Count
         if ($bad -gt 0 -and -not $item.error) { $item.error = [string](@($item.assets | Where-Object status -eq 'failed' | Select-Object -First 1)[0].error) }
         $item.status = if ($bad -gt 0) { if ($goodCount -gt 0) { 'partial' } else { 'failed' } } elseif ($goodCount -eq 0 -and @($plan.issues).Count -gt 0) { 'skipped' } else { 'completed' }
         if ($item.status -eq 'completed') { Clear-LingoCompletedRawCache -Url $Url -MediaId ([string]$Info.id) }
         if ($item.status -eq 'skipped') { $item.message = '所选资源不可用，已跳过下载。' + (@($plan.issues | ForEach-Object { $_.error }) -join ' ') }
-        if (-not $item.path) { $good = @($item.assets | Where-Object { $_.status -eq 'completed' } | Select-Object -First 1); if ($good.Count -gt 0) { $item.path = $good[0].path } }
+        if (-not $item.path -or ($config.archiveRepairTarget -and -not [IO.File]::Exists([string]$item.path))) {
+            $good = $item.assets | Where-Object { $_.status -eq 'completed' -and $_.path } | Select-Object -First 1
+            if ($good) { $item.path = $good.path }
+        }
     } catch {
         if (Test-LingoControlException $_) { $item.status = if ($_.Exception.Data['LingoControlAction'] -eq 'pause') { 'paused' } else { 'cancelled' }; throw }
         $item.status = 'failed'

@@ -115,7 +115,7 @@ try {
     $completePath = Join-Path $mediaRoot '已有完整视频.mp4'
     [IO.File]::WriteAllText($completePath, 'fixture-completed-output', [Text.Encoding]::ASCII)
     $failedStatus = @{ id = $failedId; status = 'failed'; attempt = 1; urls = @($failedUrl); items = @(@{ url = $failedUrl; title = 'Failed fixture'; status = 'failed'; error = 'Fixture disk error'; assets = @() }); error = 'Fixture disk error'; message = 'Fixture disk error'; path = $mediaRoot; completed = 0; failed = 1 }
-    $partialStatus = @{ id = $partialId; status = 'partial'; attempt = 1; urls = @($playlistUrl); path = $mediaRoot; error = 'Fixture subtitle error'; message = 'Fixture subtitle error'; completed = 1; failed = 1; items = @(@{ url = $partialUrl; sourceUrl = $playlistUrl; title = 'Partial fixture'; status = 'partial'; assets = @(@{ key = 'video'; type = 'video'; status = 'completed'; path = $completePath }, @{ key = 'subtitle:fr:provided'; type = 'subtitle'; language = 'fr'; source = 'provided'; trackId = 'fr'; stage = 'subtitle'; status = 'failed'; error = 'Fixture subtitle error' }) }, @{ url = 'https://www.youtube.com/watch?v=good-fixture'; sourceUrl = $playlistUrl; title = 'Completed sibling'; status = 'completed'; path = $completePath; assets = @() }) }
+    $partialStatus = @{ id = $partialId; status = 'partial'; attempt = 1; urls = @($playlistUrl); path = $mediaRoot; error = 'Fixture subtitle error'; message = 'Fixture subtitle error'; completed = 1; failed = 1; items = @(@{ id = 'target'; url = $partialUrl; sourceUrl = $playlistUrl; title = 'Partial fixture'; status = 'partial'; assets = @(@{ key = 'video'; type = 'video'; status = 'completed'; path = $completePath }, @{ key = 'subtitle:fr:provided'; type = 'subtitle'; language = 'fr'; source = 'provided'; trackId = 'fr'; stage = 'subtitle'; status = 'failed'; error = 'Fixture subtitle error' }) }, @{ url = 'https://www.youtube.com/watch?v=good-fixture'; sourceUrl = $playlistUrl; title = 'Completed sibling'; status = 'completed'; path = $completePath; assets = @() }) }
     foreach ($seed in @($failedStatus, $partialStatus)) { foreach ($field in @('speedBytesPerSecond', 'etaSeconds', 'progress', 'downloadedBytes', 'totalBytes', 'currentTitle', 'currentAsset')) { $seed[$field] = $null } }
     Write-TestJson (Join-Path $jobsRoot "$failedId.status.json") $failedStatus
     Write-TestJson (Join-Path $jobsRoot "$failedId.config.json") (New-TestConfig $failedId @($failedUrl))
@@ -125,6 +125,18 @@ try {
     Write-TestJson (Join-Path $jobsRoot "$partialId.config.json") $partialConfig
 
     Start-TestService
+    $archive = (Invoke-TestApi 'GET' '/api/archive').Json.archives | Where-Object id -EQ $partialId
+    Assert-ServerTest ($archive.total -eq 2 -and $archive.missing -eq 1 -and $archive.repairable -and $archive.items[0].assets[0].exists) 'archive displays committed output, missing subtitle and repair option'
+    [IO.File]::WriteAllText($completePath, '', [Text.Encoding]::ASCII)
+    $archive = (Invoke-TestApi 'GET' '/api/archive').Json.archives | Where-Object id -EQ $partialId
+    Assert-ServerTest ($archive.missing -eq 2 -and -not $archive.items[0].assets[0].exists) 'warm archive check immediately sees an empty output file'
+    [IO.File]::WriteAllText($completePath, 'fixture-completed-output', [Text.Encoding]::ASCII)
+    $archivePath = Join-Path $dataRoot "download-archive\$partialId.json"
+    $archiveSnapshot = Read-LingoJson -Path $archivePath -ThrowOnError
+    $archiveSnapshot.job.items[0].title = 'Updated archive title'
+    Write-TestJson $archivePath $archiveSnapshot
+    $archive = (Invoke-TestApi 'GET' '/api/archive').Json.archives | Where-Object id -EQ $partialId
+    Assert-ServerTest ($archive.title -eq 'Updated archive title' -and $archive.items[0].assets[0].exists) 'updated snapshot invalidates cached archive metadata and restores live output state'
     # These original lifecycle scenarios deliberately exercise a single busy queue.
     $initial = (Invoke-TestApi 'GET' '/api/settings').Json.defaultDownloadParts
     Assert-ServerTest ($initial.video -and -not $initial.audio -and $initial.subtitles) 'new installs default to video and subtitles, with separate audio turned off'
@@ -146,7 +158,7 @@ try {
 
     $body = @{ urls = @('https://www.youtube.com/watch?v=hang'); mode = 'video'; quality = 'best'; container = 'mkv'; subtitleLanguages = @(); path = $mediaRoot }
     $blocker = Invoke-TestApi 'POST' '/api/jobs' $body
-    Assert-ServerTest ($blocker.Code -eq 202) 'running pause fixture is accepted'
+    Assert-ServerTest ($blocker.Code -eq 202 -and $blocker.Json.recentLinks[0].url -ceq $body.urls[0]) 'accepted download returns the updated recent history'
     $savedFolder = Invoke-TestApi 'GET' '/api/settings'
     Assert-ServerTest ($blocker.Json.defaultDownloadPath -eq $mediaRoot -and $savedFolder.Json.defaultDownloadPath -eq $mediaRoot -and $savedFolder.Json.maxConcurrentDownloads -eq 1) 'accepted job updates the default folder and preserves the download limit'
     $blockerId = [string]$blocker.Json.job.id
@@ -162,9 +174,17 @@ try {
     Write-TestJson (Join-Path (Join-Path $dataRoot 'previews') "$previewSeedId.status.json") $previewSeed
     Write-TestJson (Join-Path (Join-Path $dataRoot 'inspections') "$inspectionSeedId.status.json") $inspectionSeed
     $childSelection = @{ mediaId = 'playlist-child-fixture'; audioFormatIds = @('251'); subtitleTracks = @(@{ rawKey = 'en'; source = 'provided' }); explicitAudio = $true; explicitSubtitles = $true }
+    $secondEntryUrl = 'https://www.youtube.com/watch?v=second-playlist-selection'
+    $previewSeed.result.items[0].entries += @{ id = 'second-child-fixture'; title = 'Child alias'; url = 'https://www.youtube.com/watch?v=alias'; webpageUrl = $secondEntryUrl }
+    Write-TestJson (Join-Path (Join-Path $dataRoot 'previews') "$previewSeedId.status.json") $previewSeed
+    $secondInspectionId = [guid]::NewGuid().ToString('N')
+    $secondInspection = @{ inspectionId = $secondInspectionId; status = 'completed'; createdAtUtc = [DateTime]::UtcNow.ToString('o'); result = @{ url = $secondEntryUrl; id = 'second-child-fixture'; audioTracks = @(@{ formatId = '140'; language = 'en' }); subtitles = @() } }
+    Write-TestJson (Join-Path (Join-Path $dataRoot 'inspections') "$secondInspectionId.status.json") $secondInspection
+    $secondSelection = @{ mediaId = 'second-child-fixture'; audioFormatIds = @('140'); subtitleTracks = @(); explicitAudio = $true; explicitSubtitles = $false }
     $playlistParts = @{ video = $true; audio = $true; subtitles = $true }
     $entrySelections = @{}
     $entrySelections[$entryUrl] = $childSelection
+    $entrySelections[$secondEntryUrl] = $secondSelection
     $playlistBody = @{ urls = @($playlistUrl); parts = $playlistParts; sourceSelections = $entrySelections; quality = '720p'; container = 'mp4'; audioLanguages = @('en'); subtitleLanguages = @('en'); subtitleFormat = 'srt'; path = $mediaRoot }
     $selectedPlaylist = Invoke-TestApi 'POST' '/api/jobs' $playlistBody
     Assert-ServerTest ($selectedPlaylist.Code -eq 202 -and $selectedPlaylist.Json.job.urls[0] -eq $playlistUrl) 'playlist job accepts an exact selection for an inspected child belonging to its preview'
@@ -172,6 +192,8 @@ try {
     $selectedConfig = Read-LingoJson -Path (Join-Path $jobsRoot "$selectedPlaylistId.config.json") -ThrowOnError
     $storedChildSelection = $selectedConfig.sourceSelections.PSObject.Properties[$entryUrl].Value
     Assert-ServerTest ($storedChildSelection.mediaId -eq 'playlist-child-fixture' -and $storedChildSelection.audioFormatIds[0] -eq '251' -and $storedChildSelection.subtitleTracks[0].rawKey -eq 'en' -and $storedChildSelection.subtitleTracks[0].source -eq 'provided') 'playlist child selection retains exact media, audio format and subtitle identity in the root configuration'
+    $storedSecondSelection = $selectedConfig.sourceSelections.PSObject.Properties[$secondEntryUrl].Value
+    Assert-ServerTest ($storedSecondSelection.mediaId -eq 'second-child-fixture' -and $storedSecondSelection.audioFormatIds[0] -eq '140') 'batch selection resolves separate recent inspections, including a playlist webpage URL'
     [void](Invoke-TestApi 'POST' "/api/jobs/$selectedPlaylistId/cancel")
     $outsideSelections = @{}
     $outsideSelections[$outsideEntryUrl] = $childSelection

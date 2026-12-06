@@ -213,8 +213,8 @@ function New-LingoResourcePlan {
         # Missing field denotes an old task: retain its MP3 output and checkpoint key.
         $outputFormats = @(Get-LingoField $Config 'audioOutputFormats' @('mp3'))
         foreach ($outputFormat in @($outputFormats | Select-Object -Unique)) {
-            if ($outputFormat -cnotin @('original', 'mp3')) { throw '音频输出格式无效。' }
-            $assetKey = if ($outputFormat -eq 'original') { "audio:${formatId}:original" } else { "audio:$formatId" }
+            if ($outputFormat -cnotin @('original', 'mp3', 'aac', 'm4a')) { throw '音频输出格式无效。' }
+            $assetKey = if ($outputFormat -eq 'mp3') { "audio:$formatId" } else { "audio:${formatId}:$outputFormat" }
             [void]$assets.Add(@{ key = $assetKey; type = 'audio'; outputFormat = $outputFormat; language = (Get-LingoLanguage (Get-LingoField $format 'language')); formatId = $formatId })
         }
     }

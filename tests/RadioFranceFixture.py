@@ -1,6 +1,12 @@
 # Loaded only from the isolated test copy of yt-dlp, never the user's engine.
+import io
 import json
 import os
+import xml.etree.ElementTree as ET
+
+from yt_dlp.networking.common import Response
+from yt_dlp.networking.exceptions import HTTPError
+from yt_dlp.utils import ExtractorError
 from yt_dlp_plugins.extractor.lingosave_radiofrance import LingoRadioFranceIE as _Production
 
 class LingoRadioFranceIE(_Production):
@@ -10,7 +16,21 @@ class LingoRadioFranceIE(_Production):
     def _download_webpage(self, url, *args, **kwargs):
         return self._fixture()['pages'][url]
     def _download_json(self, url, *args, **kwargs):
-        return self._fixture()['json'][url]
+        data = self._fixture()['json'][url]
+        if isinstance(data, int):
+            raise ExtractorError('Unable to download JSON metadata',
+                                 cause=HTTPError(Response(io.BytesIO(), url, headers={}, status=data)))
+        return data
+    def _download_xml(self, url, *args, **kwargs):
+        return ET.fromstring(self._fixture()['feeds'][url])
+
+    def _cover_thumbnails(self, webpage, *contents):
+        thumbnails = super()._cover_thumbnails(webpage, *contents)
+        fixture_urls = self._fixture().get('covers', {})
+        for thumbnail in thumbnails:
+            thumbnail['url'] = fixture_urls.get(thumbnail['url'], thumbnail['url'])
+        return thumbnails
+
     def _transcript(self, episode_id, aod):
         subtitles = super()._transcript(episode_id, aod)
         if subtitles:

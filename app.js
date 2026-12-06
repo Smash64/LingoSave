@@ -47,6 +47,7 @@ function setPage(page) {
     else button.removeAttribute('aria-current');
   });
   window.scrollTo({ top: 0, behavior: 'smooth' });
+  window.lingoPageChanged?.(page);
   if (leavingSettings) return window.lingoSaveDefaultParts?.();
 }
 

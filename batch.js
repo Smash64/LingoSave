@@ -56,14 +56,14 @@ const batchState = {
   defaultParts: { video: true, audio: false, subtitles: true }, partsDirty: false, savingDefaultParts: false,
   online: false, urls: [], preview: null, previewing: false, submitting: false,
   folderBusy: false, healthPending: false, jobsPending: false, pathDirty: false, requestId: 0,
-  historyJobSnapshot: '',
+  historyJobSnapshot: '[]',
   jobsRevision: 0, clearJobsPending: false, deletingJobs: new Set(),
   maxConcurrentDownloads: 3, concurrencyPending: false,
   lastJobs: [], taskCards: new Map(), jobActions: new Set(), inspectionCache: new Map(),
-  videoChoices: new Map(), sourceSelections: new Map(), sourceOwners: new Map(), inspectionViews: new Map(), inspectionsPending: new Set(),
+  videoChoiceInputs: [], excludedVideoChoices: new Set(), sourceSelections: new Map(), sourceOwners: new Map(), inspectionViews: new Map(), inspectionsPending: new Set(),
   cookieSites: {}, cookieLoaded: false, cookieStatusPending: false, cookieAction: null,
   cookieActionKind: null, cookieError: null, recentFolders: loadRecentFolders(),
-  recentLinks: [], failedLinks: [], historyLoaded: false, historyPending: false,
+  recentLinks: [], recentRevision: 0, failedLinks: [], historyLoaded: false, historyPending: false,
   historyActions: new Set(), historyError: '', revealActions: new Set()
 };
 const COOKIE_SITES = { youtube: 'YouTube', bilibili: 'Bilibili', arte: 'ARTE', radiofrance: 'Radio France' };
@@ -177,25 +177,26 @@ window.lingoSaveDefaultParts = async () => {
 };
 
 function refreshBatchControls() {
-  const choices = $$('.video-choice input');
-  const toggle = $('#toggle-video-choices');
-  if (toggle) {
-    toggle.textContent = choices.length && choices.every((input) => input.checked) ? '取消全选' : '全选';
-    toggle.disabled = batchState.submitting || !choices.length;
-  }
-  for (const input of choices) input.disabled = batchState.submitting;
-  const parts = selectedParts();
+  const selection = chosenPreviewSources();
   if (batchState.preview) {
-    const selected = chosenPreviewSources();
-    const count = (batchState.preview.items || []).reduce((sum, item) => {
-      if (!selected.urls.includes(item.url)) return sum;
-      return sum + (item.kind === 'playlist' ? (selected.selectedVideos[item.url]?.length ?? item.entries?.length ?? 0) : 1);
-    }, 0);
-    $('#batch-action-summary').textContent = '已勾选 ' + count + ' 个资源';
+    const choices = batchState.videoChoiceInputs;
+    const toggle = $('#toggle-video-choices');
+    if (toggle) {
+      const toggleText = choices.length && choices.every((input) => input.checked) ? '取消全选' : '全选';
+      if (toggle.textContent !== toggleText) toggle.textContent = toggleText;
+      toggle.disabled = batchState.submitting || !choices.length;
+    }
+    for (const input of choices) {
+      if (input.disabled !== batchState.submitting) input.disabled = batchState.submitting;
+    }
+    const summary = $('#batch-action-summary');
+    const summaryText = '已勾选 ' + selection.count + ' 个资源';
+    if (summary.textContent !== summaryText) summary.textContent = summaryText;
   }
+  const parts = selectedParts();
   $('#batch-preview-button').disabled = batchState.previewing || batchState.submitting || !batchState.online || !linksAreSubmittable();
   $('#batch-preview-button').textContent = batchState.previewing ? '正在解析…' : '解析链接';
-  $('#batch-start-button').disabled = batchState.savingDefaultParts || batchState.submitting || !batchState.online || !linksAreSubmittable() || !Object.values(parts).some(Boolean) || batchState.inspectionsPending.size > 0 || !chosenPreviewSources().urls.length;
+  $('#batch-start-button').disabled = batchState.savingDefaultParts || batchState.submitting || !batchState.online || !linksAreSubmittable() || !Object.values(parts).some(Boolean) || batchState.inspectionsPending.size > 0 || !selection.urls.length;
   $('#batch-start-button').textContent = batchState.submitting ? '正在提交…' : '下载';
   $('#batch-urls').disabled = batchState.submitting;
   $$('.media-part input').forEach((input) => { input.disabled = batchState.submitting; });
@@ -223,6 +224,10 @@ async function batchApi(path, options = {}) {
     ...options,
     headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) }
   });
+  return readBatchResponse(response);
+}
+
+async function readBatchResponse(response) {
   let data;
   try { data = await response.json(); }
   catch { throw new Error(`本机服务返回无效响应（HTTP ${response.status}）。`); }
@@ -266,14 +271,21 @@ function setServiceStatus(online, message) {
   const changed = batchState.online !== online;
   batchState.online = online;
   if (!online) batchState.cookieError = null;
-  $('#batch-service-message').textContent = message;
-  $('#sidebar-service-label').textContent = online ? '本机下载服务已连接' : '本机下载服务未连接';
-  $('.status-dot').classList.toggle('is-offline', !online);
-  $('#batch-service-notice').hidden = online;
+  const notice = $('#batch-service-message');
+  if (notice.textContent !== message) notice.textContent = message;
+  const label = $('#sidebar-service-label');
+  const serviceLabel = online ? '本机下载服务已连接' : '本机下载服务未连接';
+  if (label.textContent !== serviceLabel) {
+    label.textContent = serviceLabel;
+    $('.status-dot').classList.toggle('is-offline', !online);
+    $('#batch-service-notice').hidden = online;
+  }
+  if (!changed) return;
   refreshBatchControls();
   renderRealJobs();
   renderLinkHistory();
-  if (changed) renderCookieSettings();
+  renderCookieSettings();
+  window.lingoLibrary?.serviceChanged();
 }
 
 async function checkBatchService() {
@@ -297,9 +309,9 @@ async function checkBatchService() {
     }
     if (!batchState.pathDirty && !$('#batch-path').value.trim()) $('#batch-path').value = window.lingoGetDefaultPath();
     if (wasOffline) {
-      await refreshRealJobs();
-      await refreshCookieSettings();
-      await refreshLinkHistory();
+      void refreshCookieSettings();
+      void refreshLinkHistory();
+      if (!document.hidden) void refreshRealJobs();
     }
   } catch (error) {
     setServiceStatus(false, `下载服务未就绪：${error.message}。请重新启动 LingoSave，页面会自动重连。`);
@@ -408,13 +420,19 @@ async function changeCookie(site, action) {
 function updateBatchInput() {
   batchState.requestId++;
   batchState.urls = batchLinks();
+  if (batchState.preview) {
+    $('#batch-preview-list').replaceChildren();
+    window.lingoLibrary?.beginPreview();
+  }
   batchState.preview = null;
-  batchState.videoChoices.clear();
-  for (const [url] of batchState.sourceSelections) {
-    if (!batchState.urls.includes(batchState.sourceOwners.get(url) || url)) {
-      batchState.sourceSelections.delete(url);
-      batchState.sourceOwners.delete(url);
-    }
+  batchState.videoChoiceInputs.length = 0;
+  batchState.excludedVideoChoices.clear();
+  const currentUrls = new Set(batchState.urls);
+  for (const url of batchState.sourceSelections.keys()) {
+    if (!currentUrls.has(batchState.sourceOwners.get(url) || url)) batchState.sourceSelections.delete(url);
+  }
+  for (const url of batchState.sourceOwners.keys()) {
+    if (!batchState.sourceSelections.has(url)) batchState.sourceOwners.delete(url);
   }
   batchState.inspectionViews.clear();
   batchState.inspectionsPending.clear();
@@ -705,33 +723,52 @@ function previewEntryUrl(entry, source) {
 }
 
 function videoChoiceKey(source, entry) { return JSON.stringify([source.url, entry ? String(entry.id || previewEntryUrl(entry, source) || '') : source.url]); }
+
+function setVideoChoice(input, checked) {
+  if (input.checked !== checked) input.checked = checked;
+  if (checked) batchState.excludedVideoChoices.delete(input.dataset.choiceKey);
+  else batchState.excludedVideoChoices.add(input.dataset.choiceKey);
+}
+
 function addVideoChoice(parent, source, entry, title) {
   const key = videoChoiceKey(source, entry);
   const label = document.createElement('label'); label.className = 'video-choice';
   const input = document.createElement('input'); input.type = 'checkbox';
   input.dataset.choiceKey = key;
-  input.checked = batchState.videoChoices.get(key) !== false;
-  input.addEventListener('change', () => { batchState.videoChoices.set(key, input.checked); refreshBatchControls(); });
+  input.checked = !batchState.excludedVideoChoices.has(key);
+  input.addEventListener('change', () => { setVideoChoice(input, input.checked); refreshBatchControls(); });
+  batchState.videoChoiceInputs.push(input);
   label.append(input, title); parent.append(label);
 }
 function chosenPreviewSources() {
   const selectedVideos = {};
+  let count = 0;
+  if (!batchState.preview) return { urls: [...batchState.urls], selectedVideos, count };
+  const items = new Map((batchState.preview.items || []).map((item) => [item.url, item]));
+  const excluded = batchState.excludedVideoChoices;
   const urls = batchState.urls.filter((url) => {
-    const item = batchState.preview?.items?.find((source) => source.url === url);
+    const item = items.get(url);
     if (!item) return true;
-    if (item.kind !== 'playlist' || !item.entries?.length) return batchState.videoChoices.get(videoChoiceKey(item)) !== false;
+    if (item.kind !== 'playlist' || !item.entries?.length) {
+      if (excluded.size && excluded.has(videoChoiceKey(item))) return false;
+      if (item.kind !== 'playlist') count++;
+      return true;
+    }
     const entries = Array.isArray(item.entries) ? item.entries : [];
-    const chosen = entries.filter((entry) => batchState.videoChoices.get(videoChoiceKey(item, entry)) !== false);
+    const chosen = excluded.size ? entries.filter((entry) => !excluded.has(videoChoiceKey(item, entry))) : entries;
     if (entries.length && !chosen.length) return false;
     if (chosen.length !== entries.length) selectedVideos[url] = chosen.map((entry) => String(entry.id || previewEntryUrl(entry, item)));
+    count += chosen.length;
     return true;
   });
-  return {urls, selectedVideos};
+  return { urls, selectedVideos, count };
 }
 function renderBatchPreview() {
   const data = batchState.preview;
   const requestId = batchState.requestId;
   const list = $('#batch-preview-list');
+  window.lingoLibrary?.beginPreview();
+  batchState.videoChoiceInputs.length = 0;
   list.replaceChildren();
   const items = data.items || [];
   const bad = items.filter((item) => item.error);
@@ -745,15 +782,12 @@ function renderBatchPreview() {
   toggle.type = 'button';
   toggle.className = 'button button-secondary';
   toggle.addEventListener('click', () => {
-    const choices = list.querySelectorAll('.video-choice input');
-    const checked = !Array.from(choices).every((input) => input.checked);
-    for (const input of choices) {
-      input.checked = checked;
-      batchState.videoChoices.set(input.dataset.choiceKey, checked);
-    }
+    const checked = batchState.videoChoiceInputs.some((input) => !input.checked);
+    for (const input of batchState.videoChoiceInputs) setVideoChoice(input, checked);
     refreshBatchControls();
   });
   toolbar.append(toggle);
+  window.lingoLibrary?.attachArchiveControls(toolbar);
   list.append(toolbar);
   for (const item of items) {
     const card = document.createElement('article');
@@ -769,6 +803,8 @@ function renderBatchPreview() {
     url.textContent = item.url || '';
     if (item.kind === 'playlist' && item.entries?.length) card.append(title); else addVideoChoice(card, item, null, title);
     card.append(meta, url);
+    if (!item.error && item.kind === 'playlist') window.lingoLibrary?.attachSubscription(card, item);
+    if (!item.error && item.kind !== 'playlist') window.lingoLibrary?.attachArchiveBadge(card, item);
     if (!item.error && ['video', 'audio'].includes(item.kind)) addInspectionPicker(card, item.url, requestId);
     if (!item.error && item.kind === 'playlist') {
       const note = document.createElement('p');
@@ -787,6 +823,7 @@ function renderBatchPreview() {
         const entryTitle = document.createElement('strong');
         entryTitle.textContent = entry.title || entry.id || '未命名视频';
         addVideoChoice(li, item, entry, entryTitle);
+        window.lingoLibrary?.attachArchiveBadge(li, item, entry);
         const entryUrl = previewEntryUrl(entry, item);
         if (entryUrl && !item.error) addInspectionPicker(li, entryUrl, requestId, item.url);
         preview.append(li);
@@ -804,6 +841,7 @@ function renderBatchPreview() {
   $('#batch-preview-panel').hidden = false;
   $('#batch-action-summary').textContent = bad.length ? `${bad.length} 条未能预览；入队后仍会尝试下载` : total ? `${hasEstimatedCount ? '已预览至少' : '准备下载约'} ${total} 个资源` : '预览未发现视频；仍可入队尝试';
   refreshBatchControls();
+  window.lingoLibrary?.refreshPreview();
 }
 
 async function previewBatch() {
@@ -816,9 +854,11 @@ async function previewBatch() {
   const urls = [...batchState.urls];
   batchState.previewing = true;
   refreshBatchControls();
+  let submitted = false;
   try {
-    await recordRecentLinks(urls);
     let preview = await batchApi('/api/preview', { method: 'POST', body: JSON.stringify({ urls }) });
+    submitted = true;
+    displaySubmittedHistory(preview, urls);
     if (preview.previewId) {
       while (preview.status !== 'completed' && preview.status !== 'failed') {
         if (requestId !== batchState.requestId) return;
@@ -829,11 +869,13 @@ async function previewBatch() {
       }
       if (preview.status === 'failed') throw new Error(preview.error || '资源预览失败。');
       preview = preview.result;
+      void refreshLinkHistory();
     }
     if (requestId !== batchState.requestId) return;
     batchState.preview = preview;
     renderBatchPreview();
   } catch (error) {
+    if (!submitted) void recordRecentLinks(urls);
     if (requestId === batchState.requestId) batchError('#batch-input-error', error.message);
   } finally {
     batchState.previewing = false;
@@ -841,27 +883,38 @@ async function previewBatch() {
   }
 }
 
-async function startBatch() {
-  if (batchState.savingDefaultParts || batchState.submitting || !batchState.online || !linksAreSubmittable()) return;
-  batchError('#batch-start-error', '');
+function buildDownloadOptions() {
   const parts = selectedParts();
-  if (!Object.values(parts).some(Boolean)) { batchError('#batch-start-error', '请至少选择视频、独立音轨或外部字幕中的一项。'); return; }
-  if (batchState.inspectionsPending.size) { batchError('#batch-start-error', '正在读取轨道，请完成后再加入队列。'); return; }
+  if (!Object.values(parts).some(Boolean)) throw new Error('请至少选择视频、独立音轨或外部字幕中的一项。');
   const path = $('#batch-path').value.trim();
-  if (!isAbsolutePath(path)) { batchError('#batch-start-error', '请输入 Windows 绝对路径，或点击“选择文件夹”。'); return; }
+  if (!isAbsolutePath(path)) throw new Error('请输入 Windows 绝对路径，或点击“选择文件夹”。');
   const subtitleLanguages = $$('#batch-subtitle-languages input:checked').map((input) => input.value);
   const audioLanguages = $$('#batch-audio-box input[type="checkbox"]:checked').map((input) => input.value);
   const audioOutputFormats = $$('#batch-audio-formats input:checked').map((input) => input.value);
-  if (!audioOutputFormats.length && parts.audio) { batchError('#batch-start-error', '请至少选择一种音频格式。'); return; }
+  if (!audioOutputFormats.length && parts.audio) throw new Error('请至少选择一种音频格式。');
+  const subtitleFormats = $$('#batch-subtitle-format input:checked').map((input) => input.value);
+  if (parts.subtitles && !subtitleFormats.length) throw new Error('请至少选择一种字幕格式。');
+  return {
+    path, parts, autoSimplify: false,
+    quality: $('#batch-quality').value, container: $('#batch-container').value,
+    audioOutputFormats: audioOutputFormats.length ? audioOutputFormats : ['original'],
+    audioLanguages, subtitleLanguages, subtitleFormats: subtitleFormats.length ? subtitleFormats : ['srt']
+  };
+}
+
+async function startBatch() {
+  if (batchState.savingDefaultParts || batchState.submitting || !batchState.online || !linksAreSubmittable()) return;
+  batchError('#batch-start-error', '');
+  if (batchState.inspectionsPending.size) { batchError('#batch-start-error', '正在读取轨道，请完成后再加入队列。'); return; }
+  let options;
+  try { options = buildDownloadOptions(); }
+  catch (error) { batchError('#batch-start-error', error.message); return; }
   const videoSelection = chosenPreviewSources();
   if (!videoSelection.urls.length) { batchError('#batch-start-error', '请至少勾选一个视频或音频节目。'); return; }
-  const subtitleFormats = $$('#batch-subtitle-format input:checked').map((input) => input.value);
-  if (parts.subtitles && !subtitleFormats.length) { batchError('#batch-start-error', '请至少选择一种字幕格式。'); return; }
+  const selectedUrls = new Set(videoSelection.urls);
   const payload = {
-    urls: videoSelection.urls, selectedVideos: videoSelection.selectedVideos, path, parts, autoSimplify: false,
-    quality: $('#batch-quality').value, container: $('#batch-container').value,
-    audioOutputFormats: audioOutputFormats.length ? audioOutputFormats : ['original'], audioLanguages, subtitleLanguages, subtitleFormats: subtitleFormats.length ? subtitleFormats : ['srt'],
-    sourceSelections: Object.fromEntries([...batchState.sourceSelections].filter(([url]) => videoSelection.urls.includes(batchState.sourceOwners.get(url) || url)).map(([url, selection]) => [url, {
+    ...options, urls: videoSelection.urls, selectedVideos: videoSelection.selectedVideos,
+    sourceSelections: Object.fromEntries([...batchState.sourceSelections].filter(([url]) => selectedUrls.has(batchState.sourceOwners.get(url) || url)).map(([url, selection]) => [url, {
       mediaId: selection.mediaId,
       audioFormatIds: selection.audioFormatIds,
       subtitleTracks: selection.subtitleTracks,
@@ -871,12 +924,14 @@ async function startBatch() {
   };
   batchState.submitting = true;
   refreshBatchControls();
+  let submitted = false;
   try {
-    await recordRecentLinks(payload.urls);
     const result = await batchApi('/api/jobs', { method: 'POST', body: JSON.stringify(payload) });
+    submitted = true;
+    displaySubmittedHistory(result, payload.urls);
     showToast(result.settingsWarning || '下载任务已加入队列');
     if (result.defaultDownloadPath) window.lingoApplyServerDefaultPath(result.defaultDownloadPath);
-    recordRecentFolder(result.job?.path || path);
+    recordRecentFolder(result.job?.path || options.path);
     $('#batch-urls').value = '';
     updateBatchInput();
     batchState.pathDirty = false;
@@ -885,8 +940,14 @@ async function startBatch() {
     if (result.job) batchState.lastJobs = [result.job, ...batchState.lastJobs.filter((job) => job.id !== result.job.id)];
     renderRealJobs();
     await refreshRealJobs();
-  } catch (error) { batchError('#batch-start-error', error.message); }
-  finally { batchState.submitting = false; refreshBatchControls(); }
+  } catch (error) {
+    if (!submitted) void recordRecentLinks(payload.urls);
+    batchError('#batch-start-error', error.message);
+  } finally {
+    batchState.submitting = false;
+    refreshBatchControls();
+    renderLinkHistory();
+  }
 }
 
 function statusLabel(value) {
@@ -1019,14 +1080,17 @@ function renderCompletedFiles(card, job) {
   box.scrollTop = scrollTop;
 }
 
+const jobItemFingerprints = new WeakMap();
+
 function renderJobItems(card, job) {
   if (!job || !Array.isArray(job.items)) return;
   const box = card.querySelector('.job-item-list');
-  const fingerprint = JSON.stringify([job.id, job.items, batchState.online]);
-  if (box.dataset.fingerprint === fingerprint) return;
   const scrollTop = box.scrollTop || 0;
-  box.replaceChildren();
-  for (const item of job.items) {
+  let changed = box.children.length !== job.items.length;
+  for (const [index, item] of job.items.entries()) {
+    const previous = box.children[index];
+    const fingerprint = JSON.stringify([item, batchState.online]);
+    if (previous && jobItemFingerprints.get(previous) === fingerprint) continue;
     const row = document.createElement('div');
     row.className = 'job-item';
     const heading = document.createElement('div');
@@ -1051,7 +1115,7 @@ function renderJobItems(card, job) {
         assetRow.className = 'job-asset';
         const heading = document.createElement('div');
         const name = document.createElement('strong');
-        const kind = asset.type === 'audio' && asset.outputFormat ? `独立音轨（${asset.outputFormat === 'original' ? '原始音频' : 'MP3'}）` : assetLabel(asset.type || asset.kind || asset.assetType) || '文件';
+        const kind = asset.type === 'audio' && asset.outputFormat ? `独立音轨（${asset.outputFormat === 'original' ? '原始音频' : String(asset.outputFormat).toUpperCase()}）` : assetLabel(asset.type || asset.kind || asset.assetType) || '文件';
         const detail = [asset.language, asset.type === 'subtitle' && asset.source ? inspectionSourceLabel(asset.source) : asset.source, asset.trackId].filter(Boolean).join(' · ');
         name.textContent = detail ? `${kind} · ${detail}` : kind;
         const state = document.createElement('span');
@@ -1074,10 +1138,13 @@ function renderJobItems(card, job) {
     const notice = item.recoveryMessage || item.message || item.reason;
     if (notice) { const message = document.createElement('p'); message.className = 'helper-text'; message.textContent = notice; row.append(message); }
     if (item.path) { const path = document.createElement('code'); path.textContent = item.path; row.append(path); }
-    box.append(row);
+    jobItemFingerprints.set(row, fingerprint);
+    box.insertBefore(row, previous || null);
+    previous?.remove();
+    changed = true;
   }
-  box.dataset.fingerprint = fingerprint;
-  box.scrollTop = scrollTop;
+  while (box.children.length > job.items.length) box.lastElementChild.remove();
+  if (changed) box.scrollTop = scrollTop;
 }
 
 function jobDownloadLabel(job) {
@@ -1156,24 +1223,37 @@ function updateTaskCard(card, job) {
   if (details.open) renderJobItems(card, job);
 }
 
+const taskCardFingerprints = new WeakMap();
+
+function isActiveJob(job) {
+  return ['queued', 'running', 'waiting_network', 'pausing'].includes(job.status);
+}
+
 function renderRealJobs() {
-  const list = $('#real-tasks-list');
   const jobs = batchState.lastJobs;
-  const active = jobs.filter((job) => ['queued', 'running', 'waiting_network', 'pausing'].includes(job.status)).length;
+  const active = jobs.filter(isActiveJob).length;
+  const badge = $('#nav-count');
+  if (badge.textContent !== String(active)) badge.textContent = active;
+  badge.hidden = active === 0;
+  if (currentPage !== 'tasks') return;
+
+  const list = $('#real-tasks-list');
   const paused = jobs.filter((job) => job.status === 'paused').length;
   const clear = $('#clear-task-records');
   clear.disabled = !batchState.online || batchState.clearJobsPending || batchState.deletingJobs.size > 0 || batchState.jobActions.size > 0 || !jobs.some(canClearJob);
-  clear.textContent = batchState.clearJobsPending ? '正在清空…' : '清空任务记录';
+  const clearLabel = batchState.clearJobsPending ? '正在清空…' : '清空任务记录';
+  if (clear.textContent !== clearLabel) clear.textContent = clearLabel;
   const concurrency = $('#task-concurrency');
   concurrency.disabled = !batchState.online || batchState.concurrencyPending;
   if (!batchState.concurrencyPending) concurrency.value = String(batchState.maxConcurrentDownloads);
   const summary = $('#tasks-summary');
-  summary.textContent = batchState.online ? `${jobs.length} 个任务 · ${active} 个进行中${paused ? ` · ${paused} 个已暂停` : ''}` :
+  const summaryLabel = batchState.online ? `${jobs.length} 个任务 · ${active} 个进行中${paused ? ` · ${paused} 个已暂停` : ''}` :
     jobs.length ? `本机服务未连接，显示上次获取的 ${jobs.length} 个任务状态。` : '本机服务未连接。';
-  const badge = $('#nav-count');
-  badge.textContent = active;
-  badge.hidden = active === 0;
+  if (summary.textContent !== summaryLabel) summary.textContent = summaryLabel;
   if (!jobs.length) {
+    const emptyState = batchState.online ? 'online' : 'offline';
+    if (list.dataset.emptyState === emptyState) return;
+    list.dataset.emptyState = emptyState;
     batchState.taskCards.clear();
     list.replaceChildren();
     const box = document.createElement('div');
@@ -1185,6 +1265,7 @@ function renderRealJobs() {
     list.append(box);
     return;
   }
+  delete list.dataset.emptyState;
   const validIds = new Set(jobs.map((job) => job.id));
   for (const [id, card] of batchState.taskCards) {
     if (!validIds.has(id)) { card.remove(); batchState.taskCards.delete(id); }
@@ -1192,7 +1273,14 @@ function renderRealJobs() {
   for (const job of jobs) {
     let card = batchState.taskCards.get(job.id);
     if (!card) { card = createTaskCard(job.id); batchState.taskCards.set(job.id, card); }
-    updateTaskCard(card, job);
+    const fingerprint = JSON.stringify([
+      job, batchState.online, batchState.jobActions.has(job.id),
+      batchState.deletingJobs.has(job.id), batchState.clearJobsPending
+    ]);
+    if (taskCardFingerprints.get(card) !== fingerprint) {
+      updateTaskCard(card, job);
+      taskCardFingerprints.set(card, fingerprint);
+    }
   }
   for (let index = 0; index < jobs.length; index++) {
     const card = batchState.taskCards.get(jobs[index].id);
@@ -1201,26 +1289,55 @@ function renderRealJobs() {
   while (list.children.length > jobs.length) list.lastElementChild.remove();
 }
 
+let jobsPollTimer;
+let taggedJobs;
+let jobsETag;
+
+function scheduleRealJobsPoll(startedAt = performance.now()) {
+  clearTimeout(jobsPollTimer);
+  if (!batchState.online || document.hidden) return;
+  const showingProgress = currentPage === 'tasks' && batchState.lastJobs.some(isActiveJob);
+  // Keep the previous half-second cadence without starting overlapping requests.
+  const elapsed = performance.now() - startedAt;
+  jobsPollTimer = setTimeout(refreshRealJobs, showingProgress ? 500 - elapsed % 500 : 3000);
+}
+
 async function refreshRealJobs() {
   if (!batchState.online || batchState.jobsPending || batchState.clearJobsPending || batchState.deletingJobs.size) return;
+  clearTimeout(jobsPollTimer);
   batchState.jobsPending = true;
+  const startedAt = performance.now();
   const revision = batchState.jobsRevision;
+  const previousJobs = batchState.lastJobs;
   try {
     const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(5000) : undefined;
-    const data = await batchApi('/api/jobs', signal ? { signal } : {});
-    if (revision !== batchState.jobsRevision) return;
-    batchState.lastJobs = Array.isArray(data.jobs) ? data.jobs : [];
-    renderRealJobs();
-    const historySnapshot = JSON.stringify(batchState.lastJobs.filter((job) => ['completed', 'partial', 'failed'].includes(job.status)).map((job) => [job.id, job.status, job.attempt]));
-    if (historySnapshot !== batchState.historyJobSnapshot && !batchState.historyPending && !batchState.historyActions.size) {
-      batchState.historyJobSnapshot = historySnapshot;
-      // History I/O must not hold the progress polling lock or delay the next snapshot.
-      void refreshLinkHistory();
+    const headers = previousJobs === taggedJobs && jobsETag ? { 'If-None-Match': jobsETag } : {};
+    const response = await fetch('/api/jobs', { cache: 'no-store', headers, signal });
+    const data = response.status === 304 ? null : await readBatchResponse(response);
+    if (revision !== batchState.jobsRevision || previousJobs !== batchState.lastJobs) return;
+    if (data) {
+      batchState.lastJobs = Array.isArray(data.jobs) ? data.jobs : [];
+      jobsETag = response.headers?.get('etag');
+      taggedJobs = jobsETag ? batchState.lastJobs : undefined;
+      renderRealJobs();
+    }
+    if (!batchState.historyPending && !batchState.historyActions.size) {
+      const historySnapshot = JSON.stringify(batchState.lastJobs.filter((job) => ['completed', 'partial', 'failed'].includes(job.status)).map((job) => [job.id, job.status, job.attempt]));
+      if (historySnapshot !== batchState.historyJobSnapshot) {
+        batchState.historyJobSnapshot = historySnapshot;
+        // History I/O must not hold the progress polling lock or delay the next snapshot.
+        void refreshLinkHistory();
+      }
     }
   } catch (error) {
-    if (revision !== batchState.jobsRevision) return;
+    if (revision !== batchState.jobsRevision || previousJobs !== batchState.lastJobs) return;
+    jobsETag = undefined;
+    taggedJobs = undefined;
     setServiceStatus(false, `本机服务连接中断：${error.message}。页面会自动重连。`);
-  } finally { batchState.jobsPending = false; }
+  } finally {
+    batchState.jobsPending = false;
+    scheduleRealJobsPoll(startedAt);
+  }
 }
 
 function canClearJob(job) {
@@ -1287,7 +1404,7 @@ async function actOnJob(id, action) {
   try {
     const data = await batchApi(`/api/jobs/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: '{}' });
     if (data.job) batchState.lastJobs = batchState.lastJobs.map((job) => job.id === id ? data.job : job);
-    showToast(({ cancel: '已取消任务', retry: '任务已重新加入队列', pause: '已请求暂停，正在保存下载进度', resume: '已继续下载，保留原任务与下载数据' })[action] || '任务已更新');
+    showToast(({ cancel: '已取消任务', retry: data.message || '任务已重新加入队列', pause: '已请求暂停，正在保存下载进度', resume: '已继续下载，保留原任务与下载数据' })[action] || '任务已更新');
     await refreshRealJobs();
   } catch (error) { showToast(error.message); }
   finally { batchState.jobActions.delete(id); renderRealJobs(); }
@@ -1362,7 +1479,7 @@ function renderRecentLinkList(box) {
     row.append(title, url, meta, actions);
     box.append(row);
   }
-  if (!batchState.recentLinks.length) historyEmpty(box, batchState.historyLoaded ? '暂无链接输入历史。点击解析或加入下载队列后自动记录，去重保留最近 10 条。' : '连接本机服务后读取最近链接。');
+  if (!batchState.recentLinks.length && !batchState.historyLoaded) historyEmpty(box, '连接本机服务后读取最近链接。');
   box.dataset.fingerprint = fingerprint;
 }
 
@@ -1410,7 +1527,7 @@ function renderFailedLinkList() {
     row.append(actions);
     box.append(row);
   }
-  if (!entries.length) historyEmpty(box, batchState.historyLoaded ? unresolvedOnly ? '没有未解决的失败记录。' : '暂无下载失败记录。缺失资源跳过、手动取消和断网等待不会记为下载失败。' : '连接本机服务后读取失败记录。');
+  if (!entries.length && !batchState.historyLoaded) historyEmpty(box, '连接本机服务后读取失败记录。');
   box.dataset.fingerprint = fingerprint;
 }
 
@@ -1431,10 +1548,11 @@ function renderLinkHistory() {
 async function refreshLinkHistory() {
   if (!batchState.online || batchState.historyPending || batchState.historyActions.size) return;
   batchState.historyPending = true;
+  const revision = batchState.recentRevision;
   renderLinkHistory();
   try {
     const data = await batchApi('/api/history');
-    batchState.recentLinks = Array.isArray(data.recentLinks) ? data.recentLinks : [];
+    if (revision === batchState.recentRevision) batchState.recentLinks = Array.isArray(data.recentLinks) ? data.recentLinks : [];
     batchState.failedLinks = Array.isArray(data.failedLinks) ? data.failedLinks : [];
     batchState.historyLoaded = true;
     batchState.historyError = '';
@@ -1442,13 +1560,22 @@ async function refreshLinkHistory() {
   finally { batchState.historyPending = false; renderLinkHistory(); }
 }
 
+function displaySubmittedHistory(data, urls) {
+  if (!Array.isArray(data.recentLinks)) {
+    void recordRecentLinks(urls);
+    return;
+  }
+  batchState.recentLinks = data.recentLinks;
+  batchState.recentRevision++;
+  batchState.historyError = '';
+  renderLinkHistory();
+}
+
 async function recordRecentLinks(urls) {
   try {
     const data = await batchApi('/api/history/recent', { method: 'POST', body: JSON.stringify({ urls }) });
-    if (Array.isArray(data.recentLinks)) batchState.recentLinks = data.recentLinks;
+    if (Array.isArray(data.recentLinks)) displaySubmittedHistory(data, urls);
     else await refreshLinkHistory();
-    batchState.historyError = '';
-    renderLinkHistory();
   } catch (error) {
     batchState.historyError = `链接历史保存失败：${error.message}`;
     renderLinkHistory();
@@ -1518,6 +1645,10 @@ $$('.media-part input').forEach((input) => input.addEventListener('change', () =
   }
   refreshBatchControls();
 }));
+window.lingoPageChanged = (page) => {
+  if (page === 'tasks') renderRealJobs();
+  scheduleRealJobsPoll();
+};
 $$('[data-page="tasks"]').forEach((button) => button.addEventListener('click', refreshRealJobs));
 $$('[data-page="settings"]').forEach((button) => button.addEventListener('click', refreshCookieSettings));
 $$('[data-page="history"]').forEach((button) => button.addEventListener('click', refreshLinkHistory));
@@ -1538,5 +1669,13 @@ renderCookieSettings();
 renderRecentFolders();
 renderLinkHistory();
 checkBatchService();
-setInterval(checkBatchService, 5000);
-setInterval(refreshRealJobs, 500);
+setInterval(() => { if (!document.hidden) void checkBatchService(); }, 5000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(jobsPollTimer);
+  } else if (batchState.online) {
+    void refreshRealJobs();
+  } else {
+    void checkBatchService();
+  }
+});

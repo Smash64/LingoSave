@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -76,16 +76,22 @@ namespace LingoSaveDesktop
         private readonly DesktopBranding branding;
         private readonly Icon trayIcon;
         private readonly System.Windows.Forms.Timer activationTimer;
+        private readonly System.Windows.Forms.Timer browserWindowTimer;
         private readonly EventWaitHandle activate;
         private readonly EventWaitHandle quit;
         private Process server;
         private Process browser;
         private IntPtr browserWindow = IntPtr.Zero;
+        private HashSet<IntPtr> previousBrowserWindows;
+        private DateTime browserWindowDeadline;
+        private bool exitAfterWindowSearch;
         private int port;
         private bool exiting;
         private TrayTaskSnapshot traySnapshot;
+        private string trayResponse;
         private int traySnapshotVersion;
         private int trayAppliedVersion = -1;
+        private int trayTooltipVersion = -1;
         private int trayRefreshPending;
         private DateTime trayNextRefresh = DateTime.MinValue;
         private readonly string launchId = Guid.NewGuid().ToString("N");
@@ -135,13 +141,24 @@ namespace LingoSaveDesktop
 
             trayMenu = new ContextMenuStrip();
             UpdateTrayMenu();
-            trayMenu.Opening += delegate { UpdateTrayMenu(); RefreshTrayTasks(); };
+            trayMenu.Opening += delegate
+            {
+                int trayVersion = Volatile.Read(ref traySnapshotVersion);
+                if (trayAppliedVersion != trayVersion) UpdateTrayMenu();
+                RefreshTrayTasks();
+            };
             tray = new NotifyIcon();
             tray.Icon = trayIcon;
             tray.Text = "LingoSave 语影";
             tray.ContextMenuStrip = trayMenu;
-            tray.DoubleClick += delegate { OpenWindow(); };
+            tray.MouseClick += delegate(object sender, MouseEventArgs args)
+            {
+                if (args.Button == MouseButtons.Left) OpenWindow();
+            };
             tray.Visible = true;
+
+            browserWindowTimer = new System.Windows.Forms.Timer { Interval = 100 };
+            browserWindowTimer.Tick += delegate { FindNewBrowserWindow(); };
 
             activationTimer = new System.Windows.Forms.Timer();
             activationTimer.Interval = 400;
@@ -155,12 +172,17 @@ namespace LingoSaveDesktop
                 }
                 if (activate.WaitOne(0)) OpenWindow();
                 if (DateTime.UtcNow >= trayNextRefresh) RefreshTrayTasks();
-                if (trayAppliedVersion != Volatile.Read(ref traySnapshotVersion))
+                int trayVersion = Volatile.Read(ref traySnapshotVersion);
+                if (trayTooltipVersion != trayVersion)
                 {
                     TrayTaskSnapshot snapshot = traySnapshot;
-                    tray.Text = snapshot != null && snapshot.Jobs.Count > 0 ? "LingoSave · " + snapshot.Jobs.Count + " 个当前任务" : "LingoSave 语影";
-                    if (trayMenu.Visible) UpdateTrayMenu();
-                    else trayAppliedVersion = Volatile.Read(ref traySnapshotVersion);
+                    string text = snapshot != null && snapshot.Jobs.Count > 0 ? "LingoSave · " + snapshot.Jobs.Count + " 个当前任务" : "LingoSave 语影";
+                    if (tray.Text != text) tray.Text = text;
+                    trayTooltipVersion = trayVersion;
+                }
+                if (trayMenu.Visible && trayAppliedVersion != trayVersion)
+                {
+                    UpdateTrayMenu();
                 }
                 if (browserWindow != IntPtr.Zero && IsWindow(browserWindow)) branding.Apply(browserWindow);
                 if (server != null && server.HasExited && !exiting)
@@ -186,6 +208,7 @@ namespace LingoSaveDesktop
                 tray.Visible = false;
                 StopServerTree();
                 activationTimer.Dispose();
+                browserWindowTimer.Dispose();
                 tray.Dispose();
                 trayMenu.Dispose();
                 trayIcon.Dispose();
@@ -196,8 +219,9 @@ namespace LingoSaveDesktop
 
         private void UpdateTrayMenu()
         {
+            int version = Volatile.Read(ref traySnapshotVersion);
             TrayTaskMenu.Populate(trayMenu, traySnapshot, OpenWindow, delegate { ExitApplication(true); });
-            trayAppliedVersion = Volatile.Read(ref traySnapshotVersion);
+            trayAppliedVersion = version;
         }
 
         private void RefreshTrayTasks()
@@ -206,24 +230,34 @@ namespace LingoSaveDesktop
             trayNextRefresh = DateTime.UtcNow.AddSeconds(3);
             ThreadPool.QueueUserWorkItem(delegate
             {
-                TrayTaskSnapshot snapshot;
                 try
                 {
                     var request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/tray");
                     request.Timeout = 1500;
                     request.ReadWriteTimeout = 1500;
                     request.Proxy = null;
+                    string body;
                     using (var response = request.GetResponse())
                     using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-                        snapshot = TrayTaskSnapshot.FromJson(reader.ReadToEnd());
+                        body = reader.ReadToEnd();
+                    if (String.Equals(body, trayResponse, StringComparison.Ordinal)) return;
+                    traySnapshot = TrayTaskSnapshot.FromJson(body);
+                    trayResponse = body;
+                    Interlocked.Increment(ref traySnapshotVersion);
                 }
                 catch (Exception)
                 {
-                    snapshot = new TrayTaskSnapshot { Message = "暂时无法读取任务，点击打开应用查看" };
+                    if (trayResponse != null || traySnapshot == null)
+                    {
+                        trayResponse = null;
+                        traySnapshot = new TrayTaskSnapshot { Message = "暂时无法读取任务，点击打开应用查看" };
+                        Interlocked.Increment(ref traySnapshotVersion);
+                    }
                 }
-                traySnapshot = snapshot;
-                Interlocked.Increment(ref traySnapshotVersion);
-                Interlocked.Exchange(ref trayRefreshPending, 0);
+                finally
+                {
+                    Interlocked.Exchange(ref trayRefreshPending, 0);
+                }
             });
         }
 
@@ -300,6 +334,7 @@ namespace LingoSaveDesktop
 
         private void OpenWindow()
         {
+            if (browserWindowTimer.Enabled) return;
             if (browserWindow != IntPtr.Zero && IsWindow(browserWindow))
             {
                 branding.Apply(browserWindow);
@@ -349,20 +384,30 @@ namespace LingoSaveDesktop
             info.FileName = executable;
             info.Arguments = "--app=" + url + " --user-data-dir=" + Quote(browserProfile) + " --no-first-run --window-size=1180,820";
             info.UseShellExecute = true;
+            if (browser != null) browser.Dispose();
             browser = Process.Start(info);
-            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
-            while (DateTime.UtcNow < deadline)
+            browserWindow = IntPtr.Zero;
+            previousBrowserWindows = new HashSet<IntPtr>(existing);
+            browserWindowDeadline = DateTime.UtcNow.AddSeconds(5);
+            browserWindowTimer.Start();
+        }
+
+        private void FindNewBrowserWindow()
+        {
+            foreach (IntPtr candidate in FindAppWindows())
             {
-                foreach (IntPtr candidate in FindAppWindows())
-                {
-                    if (!existing.Contains(candidate))
-                    {
-                        browserWindow = candidate;
-                        branding.Apply(browserWindow);
-                        return;
-                    }
-                }
-                Thread.Sleep(100);
+                if (previousBrowserWindows.Contains(candidate)) continue;
+                browserWindow = candidate;
+                break;
+            }
+            if (browserWindow == IntPtr.Zero && DateTime.UtcNow < browserWindowDeadline) return;
+            browserWindowTimer.Stop();
+            previousBrowserWindows = null;
+            if (browserWindow != IntPtr.Zero) branding.Apply(browserWindow);
+            if (exitAfterWindowSearch)
+            {
+                exitAfterWindowSearch = false;
+                ExitApplication(true);
             }
         }
 
@@ -456,6 +501,11 @@ namespace LingoSaveDesktop
         private void ExitApplication(bool confirmActiveJobs)
         {
             if (exiting) return;
+            if (confirmActiveJobs && browserWindowTimer.Enabled)
+            {
+                exitAfterWindowSearch = true;
+                return;
+            }
             if (confirmActiveJobs)
             {
                 bool? activeJobs = HasActiveJobs();
@@ -470,6 +520,7 @@ namespace LingoSaveDesktop
             }
             exiting = true;
             activationTimer.Stop();
+            browserWindowTimer.Stop();
             tray.Visible = false;
             branding.Detach();
             if (browser != null)
@@ -496,6 +547,7 @@ namespace LingoSaveDesktop
             if (disposing)
             {
                 activationTimer.Dispose();
+                browserWindowTimer.Dispose();
                 tray.Dispose();
                 trayMenu.Dispose();
                 trayIcon.Dispose();

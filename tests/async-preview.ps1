@@ -82,7 +82,7 @@ try {
     Assert-Test $ready 'service starts with fake extractor'
 
     $playlist = Invoke-LocalApi -Method 'POST' -Path '/api/preview' -Body '{"urls":["https://www.youtube.com/playlist?list=fixture"]}'
-    Assert-Test ($playlist.Code -eq 202 -and $playlist.Json.previewId -match '^[0-9a-f]{32}$') 'preview creation is asynchronous'
+    Assert-Test ($playlist.Code -eq 202 -and $playlist.Json.previewId -match '^[0-9a-f]{32}$' -and $playlist.Json.recentLinks[0].url -eq 'https://www.youtube.com/playlist?list=fixture') 'preview creation is asynchronous and returns updated recent history'
     $playlistStatus = $null
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
         $playlistStatus = Invoke-LocalApi -Method 'GET' -Path "/api/preview/$($playlist.Json.previewId)"
@@ -127,6 +127,15 @@ try {
     $cancel = Invoke-LocalApi -Method 'POST' -Path "/api/jobs/$($job.Json.job.id)/cancel" -Body '{}'
     $timer.Stop()
     Assert-Test ($cancel.Code -eq 200 -and $cancel.Json.job.status -eq 'cancelled' -and $timer.ElapsedMilliseconds -lt 3000) 'job cancellation responds during preview'
+
+    if (-not $VerifyTimeout) {
+        foreach ($index in 1..7) {
+            $waiting = Invoke-LocalApi -Method 'POST' -Path '/api/preview' -Body '{"urls":["https://www.youtube.com/watch?v=hang"]}'
+            Assert-Test ($waiting.Code -eq 202) "preview queue accepts entry $index"
+        }
+        $full = Invoke-LocalApi -Method 'POST' -Path '/api/preview' -Body '{"urls":["https://www.youtube.com/watch?v=hang"]}'
+        Assert-Test ($full.Code -eq 503) 'one active preview and seven queued previews reach the original limit'
+    }
 
     if ($VerifyTimeout) {
         $timedOut = $false

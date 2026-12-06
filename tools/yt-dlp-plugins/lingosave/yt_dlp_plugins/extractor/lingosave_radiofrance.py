@@ -1,11 +1,25 @@
 """Radio France podcast metadata from public pages; no JavaScript is executed."""
+import base64
+import binascii
 import re
+import unicodedata
 import urllib.parse
 from yt_dlp.extractor.common import InfoExtractor
-from yt_dlp.utils import ExtractorError, js_to_json, parse_duration, unified_strdate
+from yt_dlp.networking.exceptions import HTTPError
+from yt_dlp.utils import (
+    ExtractorError,
+    clean_html,
+    determine_ext,
+    extract_attributes,
+    js_to_json,
+    parse_duration,
+    unified_strdate,
+)
 
 class LingoRadioFranceIE(InfoExtractor):
     IE_NAME = 'RadioFrance:LingoSave'
+    _EXPIRED_MESSAGE = 'Radio France marks this episode as unavailable.'
+    _NO_AUDIO_MESSAGE = 'Radio France currently provides no audio source for this episode.'
     _VALID_URL = r'https?://(?:www\.)?radiofrance\.fr/(?P<station>franceculture|franceinter|franceinfo|francemusique|fip|mouv)/podcasts/(?P<id>[^?#]+)(?:[?#].*)?$'
 
     @staticmethod
@@ -36,9 +50,142 @@ class LingoRadioFranceIE(InfoExtractor):
             'lingosave_radio_transcript': True,
         }]}
 
-    def _aod(self, url, episode_id, title, duration=None):
-        data = self._download_json(self._aod_url(episode_id), episode_id,
-                                   note='Downloading programme audio sources')
+    def _cover_thumbnails(self, webpage, *contents):
+        thumbnails = []
+        page_cover = self._og_search_thumbnail(webpage, default=None)
+        if isinstance(page_cover, str) and page_cover.startswith(('https://', 'http://')):
+            thumbnails.append({'url': page_cover, 'preference': 0})
+        for content in contents:
+            visual = content.get('visual')
+            if not isinstance(visual, dict) or visual.get('isFallback') is True:
+                continue
+            src = visual.get('src')
+            width, height = visual.get('width'), visual.get('height')
+            if (not isinstance(src, str)
+                    or not re.fullmatch(r'https://www\.radiofrance\.fr/pikapi/images/[0-9a-fA-F-]{36}', src)
+                    or not all(type(size) is int and 0 < size <= 8192 for size in (width, height))):
+                continue
+            original = f'{src}/{width}x{height}'
+            thumbnails = [thumb for thumb in thumbnails if thumb['url'] != original]
+            thumbnails.append({'url': original, 'width': width, 'height': height, 'preference': 1})
+            break
+        return thumbnails
+
+    @staticmethod
+    def _rss_text(value):
+        return ' '.join(re.findall(r'\w+', unicodedata.normalize(
+            'NFKC', clean_html(value) or '').casefold()))
+
+    @staticmethod
+    def _rss_url(webpage):
+        for tag in re.findall(r'<link\b[^>]*>', webpage or '', re.I):
+            attrs = extract_attributes(tag)
+            href = attrs.get('href') or ''
+            if (attrs.get('type') == 'application/rss+xml'
+                    and re.fullmatch(r'https://(?:www\.)?radiofrance-podcast\.net/podcast\d+/[^/?#]+\.xml', href)):
+                return href
+
+    def _rss_replay(self, webpage, url, episode, display_id, thumbnails):
+        props = episode.get('titleProps') or {}
+        title = episode.get('title') or props.get('title')
+        title_key = self._rss_text(title)
+        if not title_key:
+            return None
+        summary = self._rss_text(episode.get('chapo') or episode.get('standFirst') or props.get('text'))
+        page_url = urllib.parse.urlsplit(url)
+        page_path = page_url.path.rstrip('/')
+        playlist_entry = 'lingosave_episode' in urllib.parse.parse_qs(page_url.query)
+        feed_url = self._rss_url(webpage)
+        if not feed_url:
+            parent = page_path.rsplit('/', 1)[0]
+            concept = episode.get('concept')
+            concept_path = concept.get('href') if isinstance(concept, dict) else None
+            for path in dict.fromkeys((parent, concept_path)):
+                if not isinstance(path, str) or not re.fullmatch(r'/[a-z]+/podcasts/[^/?#]+', path):
+                    continue
+                show_page = self._download_webpage(
+                    'https://www.radiofrance.fr' + path, display_id,
+                    note='Looking for the official podcast feed', fatal=False)
+                feed_url = self._rss_url(show_page)
+                if feed_url:
+                    break
+        if not feed_url:
+            return None
+
+        feed = self._download_xml(feed_url, display_id, note='Checking the official podcast feed', fatal=False)
+        if feed is None or feed is False:
+            return None
+
+        original_id = episode.get('id')
+        duration = parse_duration(episode.get('duration'))
+        exact, matches = {}, {}
+        for item in feed.findall('./channel/item'):
+            enclosure = item.find('enclosure')
+            if enclosure is None:
+                continue
+            address = enclosure.get('url') or ''
+            media_url = urllib.parse.urlsplit(address)
+            if (media_url.scheme != 'https' or media_url.netloc not in (
+                    'proxycast.radiofrance.fr', 'media.radiofrance-podcast.net')):
+                continue
+            ext = determine_ext(address)
+            if ext not in ('mp3', 'm4a', 'aac'):
+                continue
+            feed_id = (item.findtext('guid') or '').strip()
+            rss_duration = parse_duration(item.findtext('{http://www.itunes.com/dtds/podcast-1.0.dtd}duration'))
+            official_link = urllib.parse.urlsplit(item.findtext('link') or '')
+            same_link = (not playlist_entry
+                         and official_link.hostname in ('radiofrance.fr', 'www.radiofrance.fr')
+                         and official_link.path.rstrip('/') == page_path)
+            if (feed_id and feed_id == original_id) or same_link:
+                exact[address] = (item, feed_id, ext, rss_duration)
+            elif (title_key == self._rss_text(item.findtext('title'))
+                    and len(summary) >= 45 and summary in self._rss_text(item.findtext('description'))
+                    and (not duration or not rss_duration or abs(duration - rss_duration) <= 30)):
+                matches[address] = (item, feed_id, ext, rss_duration)
+        candidates = exact or matches
+        if len(candidates) != 1:
+            return None
+
+        address, (item, feed_id, ext, rss_duration) = next(iter(candidates.items()))
+        subtitles = {}
+        if re.fullmatch(r'[0-9a-fA-F-]{36}', feed_id) and (
+                self.get_param('writesubtitles') or self.get_param('listsubtitles')):
+            aod = self._download_json(self._aod_url(feed_id), feed_id, fatal=False,
+                                      note='Checking the rebroadcast for an official transcript')
+            subtitles = self._transcript(feed_id, aod)
+        return {
+            'id': original_id or display_id, 'title': title.strip(), 'webpage_url': url,
+            'duration': rss_duration or duration, 'upload_date': unified_strdate(item.findtext('pubDate')),
+            'thumbnails': thumbnails, 'subtitles': subtitles, 'lingosave_audio_only': True, 'language': 'fr',
+            'formats': [{'format_id': 'radio-audio', 'url': address, 'vcodec': 'none',
+                         'acodec': 'mp3' if ext == 'mp3' else 'aac', 'ext': ext, 'language': 'fr'}],
+        }
+
+    def _episode_without_audio(self, webpage, url, display_id, episode, thumbnails):
+        expired = episode.get('isExpired') is True
+        episode_id = episode.get('id')
+        props = episode.get('titleProps') or {}
+        if not expired and episode_id:
+            try:
+                return self._aod(url, episode_id, episode.get('title') or props.get('title'),
+                                 episode.get('duration'), thumbnails)
+            except ExtractorError as error:
+                if not error.expected or error.msg != self._NO_AUDIO_MESSAGE:
+                    raise
+        replay = self._rss_replay(webpage, url, episode, display_id, thumbnails)
+        if replay:
+            return replay
+        raise ExtractorError(self._EXPIRED_MESSAGE if expired else self._NO_AUDIO_MESSAGE, expected=True)
+
+    def _aod(self, url, episode_id, title, duration=None, thumbnails=None):
+        try:
+            data = self._download_json(self._aod_url(episode_id), episode_id,
+                                       note='Downloading programme audio sources')
+        except ExtractorError as error:
+            if isinstance(error.cause, HTTPError) and error.cause.status in (404, 410):
+                raise ExtractorError(self._NO_AUDIO_MESSAGE, expected=True) from None
+            raise
         formats = []
         for index, source in enumerate(data.get('sources') or []):
             address = source.get('url')
@@ -48,20 +195,19 @@ class LingoRadioFranceIE(InfoExtractor):
             formats.append({'format_id': f'radio-{index}', 'url': address, 'vcodec': 'none',
                             'acodec': 'mp3', 'ext': 'mp3', 'language': 'fr', 'abr': 192 if high else 128})
         if not formats:
-            raise ExtractorError('网站尚未提供本集音源，或该节目暂时不可下载，请稍后重试。', expected=True)
+            raise ExtractorError(self._NO_AUDIO_MESSAGE, expected=True)
         return {'id': episode_id, 'title': title or (data.get('metadata') or {}).get('secondLine') or episode_id,
                 'duration': duration, 'webpage_url': url, 'formats': formats,
-                'subtitles': self._transcript(episode_id, data),
+                'subtitles': self._transcript(episode_id, data), 'thumbnails': thumbnails or [],
                 'lingosave_audio_only': True, 'language': 'fr'}
 
     def _episode(self, webpage, url, display_id, content):
+        thumbnails = self._cover_thumbnails(webpage, content)
         audio = next((node for node in self._yield_json_ld(webpage, display_id)
                       for node in self._nodes(node)
                       if node.get('@type') == 'AudioObject' and node.get('contentUrl')), None)
-        if not audio and content.get('id'):
-            return self._aod(url, content['id'], content.get('title'))
         if not audio:
-            raise ExtractorError('本集尚未发布或网站尚未提供可下载的音源，请在节目发布后重试。', expected=True)
+            return self._episode_without_audio(webpage, url, display_id, content, thumbnails)
         audio_url = audio['contentUrl']
         if not isinstance(audio_url, str) or not audio_url.startswith(('https://', 'http://')):
             raise ExtractorError('Radio France 返回的音频地址无效。', expected=True)
@@ -78,32 +224,79 @@ class LingoRadioFranceIE(InfoExtractor):
                                       note='Checking for an official Radio France transcript')
             subtitles = self._transcript(episode_id, aod)
         return {'id': media_id, 'title': title, 'webpage_url': url, 'subtitles': subtitles,
+                'thumbnails': thumbnails,
                 'duration': parse_duration(audio.get('duration')),
                 'upload_date': unified_strdate(audio.get('datePublished')),
                 'lingosave_audio_only': True, 'language': 'fr',
                 'formats': [{'format_id': 'radio-audio', 'url': audio_url,
                              'vcodec': 'none', 'acodec': 'mp3', 'ext': 'mp3', 'language': 'fr'}]}
 
+    @staticmethod
+    def _with_query(url, **updates):
+        parsed = urllib.parse.urlsplit(url)
+        query = urllib.parse.parse_qs(parsed.query)
+        for key, value in updates.items():
+            if value is None:
+                query.pop(key, None)
+            else:
+                query[key] = [str(value)]
+        return urllib.parse.urlunsplit(parsed._replace(
+            query=urllib.parse.urlencode(query, doseq=True), fragment=''))
+
+    def _episode_page_url(self, episode):
+        href = (episode.get('titleProps') or {}).get('href') or episode.get('path')
+        if not href:
+            return None
+        candidate = urllib.parse.urljoin('https://www.radiofrance.fr/', href)
+        match = self._match_valid_url(candidate)
+        # A selection may link several different episodes to their shared series page.
+        if match and re.search(r'-\d{6,}/?$', match.group('id')):
+            return candidate
+
+    def _next_page_url(self, current_url, next_page):
+        if isinstance(next_page, dict):
+            next_page = next_page.get('href') or next_page.get('url')
+        if type(next_page) is int or (isinstance(next_page, str) and re.fullmatch(r'\d{1,9}', next_page)):
+            return self._with_query(current_url, p=next_page)
+        if isinstance(next_page, str):
+            if ((next_page.startswith('/') and not next_page.startswith('//'))
+                    or next_page.startswith(('https://www.radiofrance.fr/', '?p='))):
+                return urllib.parse.urljoin(current_url, next_page)
+            # The website exposes the next offset as a Base64 cursor and uses ?p=N in page links.
+            try:
+                offset = base64.b64decode(next_page, validate=True)
+            except (binascii.Error, ValueError):
+                offset = b''
+            if re.fullmatch(rb'[1-9]\d{0,8}', offset):
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(current_url).query)
+                page = query.get('p', ['1'])[0]
+                if re.fullmatch(r'[1-9]\d{0,8}', page):
+                    return self._with_query(current_url, p=int(page) + 1)
+        raise ExtractorError('Radio France pagination format is unsupported.', expected=True)
+
     def _real_extract(self, url):
         match = self._match_valid_url(url)
         display_id = match.group('id').strip('/')
+        requested = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('lingosave_episode', [None])[0]
+        if not requested and display_id.startswith('selection-') and '/' not in display_id:
+            url = self._with_query(url, p=None)
         webpage = self._download_webpage(url, display_id)
         content = self._content(webpage, display_id)
         if not content.get('expressions'):
             return self._episode(webpage, url, display_id, content)
-        requested = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('lingosave_episode', [None])[0]
         if requested:
-            # Entries without a published page remain retriable without guessing media URLs.
             entry = next((e for e in content['expressions'].get('items', []) if e.get('id') == requested), None)
-            href = ((entry or {}).get('titleProps') or {}).get('href')
-            if href:
-                return self.url_result(urllib.parse.urljoin('https://www.radiofrance.fr/', href), ie=self.ie_key())
-            if entry:
-                return self._aod(url, requested, (entry.get('titleProps') or {}).get('title') or entry.get('title'), entry.get('duration'))
-            raise ExtractorError('所选节目已不在此系列中，请重新解析系列。', expected=True)
+            if not entry:
+                raise ExtractorError('所选节目已不在此系列中，请重新解析系列。', expected=True)
+            episode_page = self._episode_page_url(entry)
+            if episode_page and entry.get('isExpired') is not True:
+                return self.url_result(episode_page, ie=self.ie_key())
+            return self._episode_without_audio(webpage, url, display_id, entry,
+                                               self._cover_thumbnails(webpage, content, entry))
         metadata = content
+        thumbnails = self._cover_thumbnails(webpage, metadata)
         limit = self.get_param('playlistend')
-        entries, seen, pages = [], set(), set()
+        entries, seen, pages, cursors = [], set(), set(), set()
         current_url = url
         for page_number in range(1, 201):
             if current_url in pages:
@@ -116,9 +309,8 @@ class LingoRadioFranceIE(InfoExtractor):
                     continue
                 seen.add(eid)
                 props = episode.get('titleProps') or {}
-                href = props.get('href') or episode.get('path')
-                episode_url = urllib.parse.urljoin('https://www.radiofrance.fr/', href) if href else (
-                    url.split('?', 1)[0] + '?lingosave_episode=' + urllib.parse.quote(eid))
+                episode_url = self._episode_page_url(episode) or self._with_query(
+                    current_url, lingosave_episode=eid)
                 title = props.get('title') or episode.get('title') or props.get('text') or eid
                 entries.append(self.url_result(episode_url, ie=self.ie_key(), video_id=eid,
                                                video_title=title.strip()))
@@ -129,17 +321,11 @@ class LingoRadioFranceIE(InfoExtractor):
             next_page = expressions.get('next')
             if not next_page:
                 break
-            if isinstance(next_page, dict):
-                next_page = next_page.get('href') or next_page.get('url')
-            if isinstance(next_page, int) or (isinstance(next_page, str) and next_page.isdigit()):
-                parsed = urllib.parse.urlsplit(url)
-                query = urllib.parse.parse_qs(parsed.query)
-                query['p'] = [str(next_page)]
-                current_url = urllib.parse.urlunsplit(parsed._replace(query=urllib.parse.urlencode(query, doseq=True)))
-            elif isinstance(next_page, str) and next_page.startswith(('/', 'https://www.radiofrance.fr/')):
-                current_url = urllib.parse.urljoin(url, next_page)
-            else:
-                raise ExtractorError('Radio France 分页格式已变化，无法确认完整节目列表。', expected=True)
+            cursor = str(next_page)
+            if cursor in cursors:
+                raise ExtractorError('Radio France repeats the same pagination cursor.', expected=True)
+            cursors.add(cursor)
+            current_url = self._next_page_url(current_url, next_page)
             webpage = self._download_webpage(current_url, display_id, note=f'Downloading podcast page {page_number + 1}')
             content = self._content(webpage, display_id)
         else:
@@ -148,4 +334,5 @@ class LingoRadioFranceIE(InfoExtractor):
             raise ExtractorError('此系列暂无可识别的节目。', expected=True)
         return self.playlist_result(entries, metadata.get('id') or display_id,
                                     metadata.get('title') or self._og_search_title(webpage),
-                                    playlist_count=metadata.get('expressionCount') or len(entries), lingosave_audio_only=True)
+                                    playlist_count=metadata.get('expressionCount') or len(entries),
+                                    thumbnails=thumbnails, lingosave_audio_only=True)

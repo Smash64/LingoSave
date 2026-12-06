@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="./styles.css" />
     <script src="./app.js" defer></script>
     <script src="./batch.js" defer></script>
+    <script src="./library.js" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -28,7 +29,7 @@
         <main class="content">
           <section id="page-batch" class="page is-visible" aria-labelledby="batch-links-title" aria-hidden="false">
             <section class="panel" aria-labelledby="batch-links-title">
-              <div class="section-head"><div><h2 id="batch-links-title">视频、广播节目或播放列表链接</h2><p>每行一条，也可直接粘贴含有多条链接的文字；相同链接会合并。</p></div></div>
+              <div class="section-head"><div><h2 id="batch-links-title">视频、广播节目或播放列表链接</h2></div></div>
               <label class="sr-only" for="batch-urls">视频、广播节目和播放列表链接</label>
               <p id="supported-site-list" class="helper-text">连接本机服务后显示支持的平台列表。</p>
               <textarea id="batch-urls" class="batch-textarea" rows="6" placeholder="https://www.youtube.com/watch?v=...&#10;https://www.youtube.com/playlist?list=...&#10;https://www.bilibili.com/video/..." spellcheck="false" aria-describedby="batch-input-count batch-input-error"></textarea>
@@ -41,8 +42,7 @@
               </div>
               <p id="batch-input-error" class="field-error" role="alert" hidden></p>
               <p id="batch-start-error" class="field-error" role="alert" hidden></p>
-              <div class="batch-save-row"><label class="field"><span>保存目录</span><input id="batch-path" type="text" spellcheck="false" placeholder="选择文件夹，或输入 Windows 绝对路径" aria-describedby="batch-path-hint" /></label><button id="batch-folder-button" class="button button-secondary" type="button">选择文件夹</button></div>
-              <p id="batch-path-hint" class="helper-text">可以手动输入路径，或用 Windows 文件夹选择窗口选取目录。取消选择会保留原路径。</p>
+              <div class="batch-save-row"><label class="field"><span>保存目录</span><input id="batch-path" type="text" spellcheck="false" placeholder="选择文件夹，或输入 Windows 绝对路径" /></label><button id="batch-folder-button" class="button button-secondary" type="button">选择文件夹</button></div>
               <div id="recent-folders" class="recent-folders" hidden><div class="recent-folders-heading"><strong>最近使用</strong><button id="clear-recent-folders" type="button">清除记录</button></div><div id="recent-folder-list" class="recent-folder-list"></div></div>
               <div class="notice" id="batch-service-notice"><span class="notice-icon" aria-hidden="true">ⓘ</span><p id="batch-service-message" role="status">正在检查本机下载服务…</p></div>
               <details class="recent-links-disclosure"><summary>最近输入的链接 <span id="recent-link-count">0 / 10</span></summary><div class="history-inline-heading"><span>按单条链接去重保存，最多 10 条。</span><button class="history-button history-delete clear-recent-links" type="button">清空输入历史</button></div><div id="recent-link-list" class="history-link-list"></div></details>
@@ -66,8 +66,8 @@
                 <label id="batch-quality-field" class="field"><span>最高画质</span><select id="batch-quality"><option value="720p">720p</option><option value="1080p" selected>1080p</option><option value="1440p">2K（1440p）</option><option value="2160p">4K（2160p）</option><option value="best">最高可用</option></select></label>
                 <label id="batch-container-field" class="field"><span>视频格式</span><select id="batch-container" title="下载后保存的文件格式"><option value="mkv">MKV</option><option value="mp4">MP4</option></select></label>
               </div>
-              <div id="batch-audio-formats" class="batch-subtitle-box"><div class="batch-option-heading"><strong>音频格式（可多选）</strong><span>原始音频保留原编码；MP3 需要时转换，同时选择共用下载源。</span></div>
-                <div class="batch-language-choices" role="group" aria-label="音频格式"><label><input type="checkbox" value="original" checked />原始音频</label><label><input type="checkbox" value="mp3" />MP3</label></div>
+              <div id="batch-audio-formats" class="batch-subtitle-box"><div class="batch-option-heading"><strong>音频格式（可多选）</strong><span>原始音频保留原编码；所选格式按需转换，共用下载源。</span></div>
+                <div class="batch-language-choices" role="group" aria-label="音频格式"><label><input type="checkbox" value="original" checked />原始音频</label><label><input type="checkbox" value="mp3" />MP3</label><label><input type="checkbox" value="aac" />AAC</label><label><input type="checkbox" value="m4a" />M4A</label></div>
               </div>
               <div id="batch-audio-box" class="batch-subtitle-box"><div class="batch-option-heading"><strong>音轨语言偏好</strong><span>用于尚未逐条解析的链接和播放列表；已解析的单个视频可在上方精确选择。</span></div>
                 <div class="batch-language-choices" role="group" aria-label="音轨语言偏好">
@@ -79,7 +79,7 @@
                   <label><input type="checkbox" value="zh" />Chinese</label><label><input type="checkbox" value="en" />English</label><label><input type="checkbox" value="fr" checked />French</label><label><input type="checkbox" value="de" />German</label><label><input type="checkbox" value="it" />Italian</label><label><input type="checkbox" value="pt" />Portuguese</label><label><input type="checkbox" value="es" />Spanish</label>
                 </div>
                 <div class="batch-option-heading batch-subtitle-format-heading"><strong id="subtitle-format-title">字幕格式</strong></div>
-                <div id="batch-subtitle-format" class="batch-language-choices" role="group" aria-labelledby="subtitle-format-title"><label><input type="checkbox" value="srt" checked />SRT</label><label><input type="checkbox" value="vtt" />VTT</label><label><input type="checkbox" value="docx" />Word（仅正文）</label></div>
+                <div id="batch-subtitle-format" class="batch-language-choices" role="group" aria-labelledby="subtitle-format-title"><label><input type="checkbox" value="srt" checked />SRT</label><label><input type="checkbox" value="vtt" />VTT</label><label><input type="checkbox" value="txt" />TXT（仅正文）</label><label><input type="checkbox" value="docx" />Word（仅正文）</label></div>
               </div>
               <p class="helper-text">播放列表的每集轨道可能不同。下载时按每集实际可用轨道匹配语言偏好；缺失的独立文件会在任务中说明。</p>
             </section>
@@ -96,16 +96,37 @@
           <section id="page-history" class="page" aria-labelledby="history-title" aria-hidden="true">
             <div class="page-heading"><div><p class="eyebrow">LINK HISTORY</p><h1 id="history-title">链接历史</h1><p>回填最近输入的链接，或查看并重试下载失败的资源。记录在本机保存，重启后保留。</p></div><button id="refresh-link-history" class="button button-secondary" type="button">刷新记录</button></div>
             <p id="history-message" class="helper-text" role="status"></p>
-            <section class="panel" aria-labelledby="history-recent-title">
-              <div class="history-panel-heading"><div><h2 id="history-recent-title">最近输入</h2><p class="helper-text">按单条链接去重，保留最近 10 条。回填后可以修改下载设置。</p></div><button class="history-button history-delete clear-recent-links" type="button">清空输入历史</button></div>
+            <details class="panel library-panel" aria-labelledby="history-recent-title">
+              <summary id="history-recent-title">最近输入</summary>
+              <div class="history-panel-heading"><button class="history-button history-delete clear-recent-links" type="button">清空输入历史</button></div>
               <div id="history-recent-link-list" class="history-link-list"></div>
-            </section>
-            <section class="panel" aria-labelledby="failed-history-title">
-              <div class="history-panel-heading"><div><h2 id="failed-history-title">下载失败记录</h2><p id="failed-link-summary" class="helper-text" role="status">0 条记录</p></div><button id="clear-failed-links" class="history-button history-delete" type="button">清空失败记录</button></div>
+            </details>
+            <details class="panel library-panel" aria-labelledby="failed-history-title">
+              <summary id="failed-history-title">下载失败记录</summary>
+              <div class="history-panel-heading"><p id="failed-link-summary" class="helper-text" role="status">0 条记录</p><button id="clear-failed-links" class="history-button history-delete" type="button">清空失败记录</button></div>
               <label class="history-filter"><input id="failed-unresolved-only" type="checkbox" checked />只看未解决</label>
-              <p class="helper-text">重试保留原下载设置和已完成文件；回填链接可修改设置后创建新任务。播放列表中失败的视频分别记录。</p>
               <div id="failed-link-list" class="history-link-list"></div>
-            </section>
+            </details>
+            <details id="download-archives-panel" class="panel library-panel">
+              <summary>下载归档</summary>
+              <div class="library-controls">
+                <label class="field"><span>搜索归档</span><input id="archive-search" type="search" placeholder="节目标题或链接" /></label>
+                <label class="history-filter"><input id="archive-missing-only" type="checkbox" />只看缺失</label>
+                <button id="refresh-download-archives" class="button button-secondary" type="button">刷新归档</button>
+              </div>
+              <p id="download-archives-status" class="helper-text" role="status"></p>
+              <div id="download-archives" class="history-link-list"></div>
+            </details>
+            <details id="subscriptions-panel" class="panel library-panel">
+              <summary>订阅更新 <span id="subscription-pending-count" class="history-meta" hidden></span></summary>
+              <form id="subscription-form" class="library-controls">
+                <label class="field"><span>节目、播放列表或官方 RSS 链接</span><input id="subscription-url" type="url" spellcheck="false" required placeholder="https://…" /></label>
+                <button id="add-subscription" class="button button-primary" type="submit">订阅</button>
+              </form>
+              <p class="helper-text">订阅会使用「新建下载」里的当前选项和保存目录。首次检查会记录现有节目，之后提示新增节目。</p>
+              <p id="subscriptions-status" class="helper-text" role="status"></p>
+              <div id="subscriptions-list" class="history-link-list"></div>
+            </details>
           </section>
 
           <section id="page-settings" class="page" aria-labelledby="settings-title" aria-hidden="true">

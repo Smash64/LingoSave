@@ -164,7 +164,7 @@ try{
     $sourceText=[IO.File]::ReadAllText((Join-Path $project 'resource-coordinator.ps1'))
     $tokens=$null;$parseErrors=$null
     $ast=[Management.Automation.Language.Parser]::ParseInput($sourceText,[ref]$tokens,[ref]$parseErrors)
-    foreach($name in @('Save-CoordinatorStatus','Merge-CoordinatorItem','Get-CoordinatorHash','Get-CoordinatorEntryKey','Update-CoordinatorAggregate')){
+    foreach($name in @('Save-CoordinatorStatus','Add-CoordinatorItemIndex','Reset-CoordinatorItemIndex','Merge-CoordinatorItem','Get-CoordinatorHash','Get-CoordinatorEntryKey','Update-CoordinatorAggregate')){
         $definition=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
         . ([scriptblock]::Create($definition.Extent.Text))
     }
@@ -173,15 +173,34 @@ try{
     $script:lastSave=[DateTime]::MinValue
     $script:status=@{id='focus';items=[Collections.ArrayList]::new();status='running';total=2;completed=0;failed=0;progress=$null;speedBytesPerSecond=$null;downloadedBytes=$null;totalBytes=$null;etaSeconds=$null;currentTitle=$null;currentAsset=$null;message=$null}
     $script:entries=@(@{id='processing';url='https://www.youtube.com/watch?v=processing'},@{id='downloading';url='https://www.youtube.com/watch?v=downloading'})
-    $script:active=@{}
+    $script:active=[ordered]@{}
+    $script:itemIndices=[Collections.Generic.Dictionary[string,Collections.Generic.List[int]]]::new([StringComparer]::Ordinal)
     foreach($entry in $script:entries){
         $directory=Join-Path $script:childRoot (Get-CoordinatorHash ($entry.url+"\n"+$entry.id));[void][IO.Directory]::CreateDirectory($directory)
         $path=Join-Path $directory 'status.json';$script:active[$path]=@{}
         $isDownload=$entry.id -eq 'downloading'
         Write-Test $path @{status='running';currentTitle=$(if($isDownload){'Download focus'}else{'Processing focus'});currentAsset=$(if($isDownload){'video'}else{'convert'});phase=$(if($isDownload){'download'}else{'convert'});progress=$(if($isDownload){0.4}else{$null});speedBytesPerSecond=$(if($isDownload){1234}else{$null});downloadedBytes=400;totalBytes=1000;items=@(@{id=$entry.id;url=$entry.url;status='running';assets=@()})}
     }
+    $finishedEntries = @(for ($i = 1; $i -le 1000; $i++) {
+        $item = @{id="finished-$i";url="https://www.youtube.com/watch?v=finished-$i";status='completed';assets=@()}
+        [void]$script:status.items.Add($item)
+        $item
+    })
+    $script:entries += $finishedEntries
+    Reset-CoordinatorItemIndex
+    $readStatus = ${function:Read-LingoJson}
+    $script:childReads = 0
+    function Read-LingoJson {
+        param([string]$Path, [switch]$ThrowOnError)
+        $script:childReads++
+        & $readStatus @PSBoundParameters
+    }
     Update-CoordinatorAggregate
     Check ($script:status.currentTitle -eq 'Download focus' -and $script:status.currentAsset -eq 'video' -and $script:status.phase -eq 'download' -and $script:status.speedBytesPerSecond -eq 1234) 'mixed conversion and transfer uses the downloading video for both current title and stage'
+    Check ($script:childReads -eq 2 -and $script:status.completed -eq 1000 -and $script:status.total -eq 1002) 'a 1002-item playlist reads only its two active statuses per progress update'
+    Check ([math]::Abs($script:status.progress - (1000.4 / 1002.0)) -lt 0.000001) 'progress includes completed entries and the latest active transfer fraction'
+    Update-CoordinatorAggregate
+    Check ($script:childReads -eq 4) 'later progress updates still avoid reading completed statuses'
     Write-Host "Speed coordinator acceptance passed: $script:assertions assertions"
 }finally{
     foreach($process in $script:processes){try{if(-not $process.HasExited){& (Join-Path $env:WINDIR 'System32\taskkill.exe') /PID $process.Id /T /F *> $null};$process.Dispose()}catch{}}

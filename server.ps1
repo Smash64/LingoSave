@@ -10,7 +10,9 @@ $script:Root = $PSScriptRoot
 . (Join-Path $script:Root 'state-io.ps1')
 . (Join-Path $script:Root 'playlist-folders.ps1')
 . (Join-Path $script:Root 'history-store.ps1')
+. (Join-Path $script:Root 'archive-store.ps1')
 . (Join-Path $script:Root 'transfer-slots.ps1')
+. (Join-Path $script:Root 'subscription-store.ps1')
 $script:DataRoot = if ($env:LINGOSAVE_DATA_DIR) { [System.IO.Path]::GetFullPath([string]$env:LINGOSAVE_DATA_DIR) } else { Join-Path $env:LOCALAPPDATA 'LingoSave' }
 $mutexHash = [System.Security.Cryptography.SHA256]::Create()
 try {
@@ -43,8 +45,15 @@ if ([System.IO.File]::Exists($script:ShutdownPath)) { [System.IO.File]::Delete($
 $script:Queue = [System.Collections.Generic.Queue[string]]::new()
 $script:QueuedIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $script:ActiveWorkers = @{}
+$script:JobStatusCache = @{}
+$script:JobEntries = @()
+$script:JobListJson = $null
+$script:JobListETag = $null
+$script:SyncedJobAttempts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($attemptKey in $script:LinkHistory.processedAttempts) { [void]$script:SyncedJobAttempts.Add([string]$attemptKey) }
 $script:MaxConcurrentDownloads = 3
 $script:ArchivedJobsRoot = Join-Path $script:DataRoot 'history-job-snapshots'
+$script:DownloadArchiveRoot = Join-Path $script:DataRoot 'download-archive'
 $script:PreviewCache = $null
 $script:PreviewsRoot = Join-Path $script:DataRoot 'previews'
 [void][System.IO.Directory]::CreateDirectory($script:PreviewsRoot)
@@ -142,12 +151,15 @@ function Send-Json {
 }
 
 function Send-Bytes {
-    param($Context, [byte[]]$Bytes, [string]$ContentType, [int]$Code = 200)
-    $reason = switch ($Code) { 200 { 'OK' } 202 { 'Accepted' } 400 { 'Bad Request' } 403 { 'Forbidden' } 404 { 'Not Found' } 503 { 'Service Unavailable' } default { 'Internal Server Error' } }
-    $header = "HTTP/1.1 $Code $reason`r`nContent-Type: $ContentType`r`nContent-Length: $($Bytes.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
+    param($Context, [byte[]]$Bytes, [string]$ContentType, [int]$Code = 200, [string]$ETag)
+    $reason = switch ($Code) { 200 { 'OK' } 202 { 'Accepted' } 304 { 'Not Modified' } 400 { 'Bad Request' } 403 { 'Forbidden' } 404 { 'Not Found' } 503 { 'Service Unavailable' } default { 'Internal Server Error' } }
+    $header = "HTTP/1.1 $Code $reason`r`nCache-Control: no-store`r`nConnection: close`r`n"
+    if ($ETag) { $header += "ETag: $ETag`r`n" }
+    if ($Code -ne 304) { $header += "Content-Type: $ContentType`r`nContent-Length: $($Bytes.Length)`r`n" }
+    $header += "`r`n"
     $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
     $Context.Stream.Write($headerBytes, 0, $headerBytes.Length)
-    $Context.Stream.Write($Bytes, 0, $Bytes.Length)
+    if ($Bytes.Length) { $Context.Stream.Write($Bytes, 0, $Bytes.Length) }
     $Context.Stream.Flush()
 }
 
@@ -237,21 +249,34 @@ function Validate-SourceSelections {
     if ($null -eq $Raw) { return @{} }
     if ($Raw -isnot [pscustomobject]) { throw '精确轨道选择格式无效。' }
     if (@($Raw.PSObject.Properties).Count -gt 500) { throw '一次最多提交 500 条视频的精确轨道选择。' }
+    $childUrls = $null
+    $matchedInspections = $null
     $result = @{}
     foreach ($property in $Raw.PSObject.Properties) {
         $url = [string]$property.Name
         [void](Validate-Urls @($url))
         if ($url -cnotin $Urls) {
-            $belongsToPlaylist = $false
-            foreach ($file in Get-ChildItem -LiteralPath $script:PreviewsRoot -Filter '*.status.json' -File) {
-                $preview = Read-Status $file.FullName
-                foreach ($source in @($preview.result.items)) {
-                    if ([string]$source.url -cnotin $Urls) { continue }
-                    if (@($source.entries | Where-Object { [string]$_.url -ceq $url -or [string]$_.webpageUrl -ceq $url }).Count) { $belongsToPlaylist = $true; break }
+            if ($null -eq $childUrls) {
+                $parentUrls = [Collections.Generic.HashSet[string]]::new($Urls, [StringComparer]::Ordinal)
+                $childUrls = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                $wanted = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                foreach ($candidate in $Raw.PSObject.Properties) {
+                    if (-not $parentUrls.Contains($candidate.Name)) { [void]$wanted.Add($candidate.Name) }
                 }
-                if ($belongsToPlaylist) { break }
+                foreach ($file in Get-ChildItem -LiteralPath $script:PreviewsRoot -Filter '*.status.json' -File) {
+                    $preview = Read-Status $file.FullName
+                    foreach ($source in $preview.result.items) {
+                        if (-not $parentUrls.Contains([string]$source.url)) { continue }
+                        foreach ($entry in $source.entries) {
+                            foreach ($address in @([string]$entry.url, [string]$entry.webpageUrl)) {
+                                if ($wanted.Remove($address)) { [void]$childUrls.Add($address) }
+                            }
+                        }
+                    }
+                    if (-not $wanted.Count) { break }
+                }
             }
-            if (-not $belongsToPlaylist) { throw '精确轨道选择与任务或播放列表中的视频不一致，请先预览该播放列表。' }
+            if (-not $childUrls.Contains($url)) { throw '精确轨道选择与任务或播放列表中的视频不一致，请先预览该播放列表。' }
         }
         $selection = $property.Value
         if ($selection -isnot [pscustomobject] -or $selection.mediaId -isnot [string] -or $selection.mediaId.Length -lt 1 -or $selection.mediaId.Length -gt 180) { throw '精确轨道选择缺少资源 ID。' }
@@ -266,16 +291,26 @@ function Validate-SourceSelections {
         foreach ($track in $subtitleTracks) {
             if ($track -isnot [pscustomobject] -or $track.rawKey -isnot [string] -or $track.rawKey -notmatch '^[A-Za-z0-9_.+-]{1,100}$' -or $track.source -notin @('provided', 'auto', 'unknown')) { throw '字幕轨道 ID 或来源无效。' }
         }
-        $matchedInspection = $null
-        foreach ($file in (Get-ChildItem -LiteralPath $script:InspectionsRoot -Filter '*.status.json' -File | Sort-Object LastWriteTimeUtc -Descending)) {
-            $inspection = Read-Status $file.FullName
-            if (-not $inspection -or $inspection.status -ne 'completed' -or [string]$inspection.result.url -cne $url -or [string]$inspection.result.id -cne [string]$selection.mediaId) { continue }
-            try {
-                if (([DateTime]::UtcNow - [DateTime]::Parse([string]$inspection.createdAtUtc)).TotalHours -gt 1) { continue }
-            } catch { continue }
-            $matchedInspection = $inspection.result
-            break
+        if ($null -eq $matchedInspections) {
+            $matchedInspections = [Collections.Generic.Dictionary[Tuple[string,string],object]]::new()
+            $wanted = [Collections.Generic.HashSet[Tuple[string,string]]]::new()
+            foreach ($candidate in $Raw.PSObject.Properties) {
+                [void]$wanted.Add([Tuple[string,string]]::new($candidate.Name, [string]$candidate.Value.mediaId))
+            }
+            foreach ($file in (Get-ChildItem -LiteralPath $script:InspectionsRoot -Filter '*.status.json' -File | Sort-Object LastWriteTimeUtc -Descending)) {
+                $inspection = Read-Status $file.FullName
+                if (-not $inspection -or $inspection.status -ne 'completed') { continue }
+                $identity = [Tuple[string,string]]::new([string]$inspection.result.url, [string]$inspection.result.id)
+                if (-not $wanted.Contains($identity)) { continue }
+                try {
+                    if (([DateTime]::UtcNow - [DateTime]::Parse([string]$inspection.createdAtUtc)).TotalHours -gt 1) { continue }
+                } catch { continue }
+                $matchedInspections[$identity] = $inspection.result
+                [void]$wanted.Remove($identity)
+                if (-not $wanted.Count) { break }
+            }
         }
+        $matchedInspection = $matchedInspections[[Tuple[string,string]]::new($url, [string]$selection.mediaId)]
         if (-not $matchedInspection) { throw '精确轨道选择未匹配近期解析结果；请重新解析此视频。' }
         foreach ($formatId in $audioIds) {
             if (-not @($matchedInspection.audioTracks | Where-Object { [string]$_.formatId -ceq [string]$formatId }).Count) { throw "音轨格式 $formatId 不属于已解析的视频。" }
@@ -376,6 +411,7 @@ function Read-Status {
 function Save-StatusFromServer {
     param([string]$Path, $Value)
     [void](Write-LingoJson -Path $Path -Value $Value -Depth 25)
+    $script:JobStatusCache.Remove($Path)
 }
 
 function Remove-PreviewTemporaryCookie {
@@ -427,7 +463,7 @@ function Sync-CurrentPreview {
 }
 
 function Start-NextPreview {
-    if ($script:CurrentPreviewProcess) { return }
+    if ($script:CurrentPreviewProcess -or $script:LingoSubscriptionCheck) { return }
     while ($script:PreviewQueue.Count -gt 0) {
         $id = $script:PreviewQueue.Dequeue()
         $statusPath = Join-Path $script:PreviewsRoot "$id.status.json"
@@ -564,15 +600,36 @@ function Sync-JobHistory {
     param($Job)
     if (-not $Job -or $Job.status -notin @('completed', 'partial', 'failed')) { return }
     try {
+        $attempt = [int](Get-HistoryField $Job 'attempt' 1)
+        $attemptKey = "$($Job.id):$attempt"
+        if ($script:SyncedJobAttempts.Contains($attemptKey)) {
+            if ($script:HistoryDirty) { Save-LingoHistory }
+            return
+        }
         $config = Read-Status (Join-Path $script:JobsRoot "$($Job.id).config.json")
+        if (-not $config) { return }
         Sync-LingoFailureHistory -Job $Job -Config $config
+        [void]$script:SyncedJobAttempts.Add($attemptKey)
     } catch {
         try { [IO.File]::AppendAllText((Join-Path $script:DataRoot 'history-errors.log'), "$([DateTime]::UtcNow.ToString('o')) $($Job.id): $($_.Exception.Message)`r`n", [Text.UTF8Encoding]::new($false)) } catch { }
     }
 }
 
+function Sync-JobArchive {
+    param($Job, [switch]$ThrowOnError)
+    if (-not $Job -or $Job.status -notin @('completed','partial','failed','cancelled')) { return }
+    try {
+        $config = Read-Status (Join-Path $script:JobsRoot "$($Job.id).config.json")
+        $plan = Read-Status (Join-Path $script:JobsRoot "$($Job.id).children\entries.json")
+        Save-LingoDownloadArchive -ArchiveRoot $script:DownloadArchiveRoot -Job $Job -Config $config -Plan $plan
+    } catch {
+        if ($ThrowOnError) { throw }
+        Write-LingoIoDiagnostic -Path (Join-Path $script:JobsRoot "$($Job.id).status.json") -Operation 'archive_sync' -Message $_.Exception.Message
+    }
+}
+
 function Queue-JobAgain {
-    param([string]$Id, [switch]$Resume, [string]$RetryUrl)
+    param([string]$Id, [switch]$Resume, [string]$RetryUrl, [object[]]$RepairTargets)
     $statusPath = Join-Path $script:JobsRoot "$Id.status.json"
     $configPath = Join-Path $script:JobsRoot "$Id.config.json"
     $job = Read-Status $statusPath
@@ -587,7 +644,20 @@ function Queue-JobAgain {
         $attempt = [int](Get-HistoryField $job 'attempt' 1) + 1
         Set-HistoryField $job 'attempt' $attempt
         Set-HistoryField $config 'attempt' $attempt
-        $targets = @(if ($RetryUrl) { $RetryUrl })
+        if (@($RepairTargets | Where-Object { $_ }).Count) {
+            Set-HistoryField $config 'archiveRepairTargets' $RepairTargets
+        } elseif ($RetryUrl) {
+            Set-HistoryField $config 'archiveRepairTargets' @()
+        }
+        $targets = @(if ($RetryUrl) { $RetryUrl } elseif ($config.archiveRepairTargets) {
+            $config.archiveRepairTargets | ForEach-Object url | Select-Object -Unique
+        })
+        if (-not $targets.Count -and $config.parts -and $job.status -in @('failed', 'partial')) {
+            $targets = @($job.items | Where-Object {
+                $_.url -and $_.status -in @('failed', 'partial', 'running', 'waiting_network')
+            } | ForEach-Object { [string]$_.url } | Select-Object -Unique)
+            if (-not $targets.Count) { $targets = @($config.urls) }
+        }
         Set-HistoryField $config 'retryUrls' $targets
         Set-HistoryField $config 'attemptTargets' $targets
         if (-not $config.cookieRevisions) { Set-HistoryField $config 'cookieRevisions' @{} }
@@ -602,7 +672,7 @@ function Queue-JobAgain {
     Set-JobControl -Id $Id -Action $null
     $job.status = 'queued'
     $job.error = $null
-    $job.message = if ($Resume) { '已继续排队；将从已有下载数据恢复。' } elseif ($RetryUrl) { '已排队重试此失败视频；保留已完成的资源。' } else { '已重新排队；已有成品和下载数据会保留。' }
+    $job.message = if ($Resume) { '已继续排队；将从已有下载数据恢复。' } elseif ($config.archiveRepairTargets) { '已排队补齐缺失文件，将沿用原保存位置。' } elseif ($targets.Count) { '已排队重试失败条目，将沿用原保存位置。' } else { '已重新排队；已有成品和下载数据会保留。' }
     $job.speedBytesPerSecond = $null
     $job.etaSeconds = $null
     Save-StatusFromServer -Path $statusPath -Value $job
@@ -674,23 +744,46 @@ function Merge-SavedJobChildren {
     if (-not $root.StartsWith($expectedParent, [StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($root) -cne "$($Job.id).children") { throw '子任务状态路径无效。' }
     if (-not [IO.Directory]::Exists($root)) { return $Job }
     $items = [Collections.ArrayList]@($Job.items)
+    $indicesByUrl = [Collections.Generic.Dictionary[string,Collections.Generic.List[int]]]::new([StringComparer]::Ordinal)
+    $removedIndices = [Collections.Generic.HashSet[int]]::new()
+    for ($i = 0; $i -lt $items.Count; $i++) {
+        $url = [string]$items[$i].url
+        if (-not $url) { continue }
+        if (-not $indicesByUrl.ContainsKey($url)) { $indicesByUrl[$url] = [Collections.Generic.List[int]]::new() }
+        $indicesByUrl[$url].Add($i)
+    }
     foreach ($file in Get-ChildItem -LiteralPath $root -Filter 'status.json' -File -Recurse) {
         $child = Read-Status $file.FullName
         if (-not $child -or [string]$child.id -cne [string]$Job.id) { continue }
         foreach ($item in @($child.items)) {
             if (-not $item -or -not $item.url) { continue }
+            $url = [string]$item.url
+            if (-not $indicesByUrl.ContainsKey($url)) { $indicesByUrl[$url] = [Collections.Generic.List[int]]::new() }
+            $indices = $indicesByUrl[$url]
             $matched = $false
-            for ($i = 0; $i -lt $items.Count; $i++) {
-                if ([string]$items[$i].url -ceq [string]$item.url -and [string]$items[$i].id -ceq [string]$item.id -and (Test-LingoPlaylistScope -First $items[$i] -Second $item)) { $items[$i] = $item; $matched = $true; break }
-            }
-            if (-not $matched) {
-                for ($i = $items.Count - 1; $i -ge 0; $i--) {
-                    $old = $items[$i]
-                    if ([string]$old.url -ceq [string]$item.url -and (Test-LingoPlaylistScope -First $old -Second $item) -and ((-not $old.id -and $old.status -eq 'failed') -or ($old.status -eq 'queued' -and @($old.assets).Count -eq 0))) { $items.RemoveAt($i) }
+            foreach ($index in $indices) {
+                $old = $items[$index]
+                if ([string]$old.id -ceq [string]$item.id -and (Test-LingoPlaylistScope -First $old -Second $item)) {
+                    $items[$index] = $item
+                    $matched = $true
+                    break
                 }
-                [void]$items.Add($item)
             }
+            if ($matched) { continue }
+            for ($i = $indices.Count - 1; $i -ge 0; $i--) {
+                $old = $items[$indices[$i]]
+                if ((Test-LingoPlaylistScope -First $old -Second $item) -and ((-not $old.id -and $old.status -eq 'failed') -or ($old.status -eq 'queued' -and @($old.assets).Count -eq 0))) {
+                    [void]$removedIndices.Add($indices[$i])
+                    $indices.RemoveAt($i)
+                }
+            }
+            $indices.Add($items.Add($item))
         }
+    }
+    if ($removedIndices.Count) {
+        $items = @(for ($i = 0; $i -lt $items.Count; $i++) {
+            if (-not $removedIndices.Contains($i)) { $items[$i] }
+        })
     }
     Set-LingoObjectField $Job 'items' @($items)
     Set-LingoObjectField $Job 'total' $items.Count
@@ -735,6 +828,37 @@ function Stop-CurrentWorker {
     }
 }
 
+function Remove-CompletedJobPartials {
+    param($Job)
+    if (-not $Job -or $Job.status -ne 'completed' -or [string]$Job.id -cnotmatch '\A[0-9a-f]{32}\z') { return }
+    if (@($Job.items | Where-Object { $_ -and $_.status -notin @('completed', 'skipped') }).Count) { return }
+
+    try {
+        $config = Read-Status (Join-Path $script:JobsRoot "$($Job.id).config.json")
+        if (-not $config.path) { return }
+        $base = Get-LingoPlaylistFullPath ([string]$config.path)
+        $partials = Join-Path $base '.lingosave-partials'
+        $directory = Join-Path $partials ([string]$Job.id)
+        if (-not [IO.Directory]::Exists($partials)) { return }
+        Assert-LingoPlaylistPathAncestors -Path $directory
+        if ([IO.Directory]::Exists($directory)) {
+            $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+            $pending.Push([IO.DirectoryInfo]::new($directory))
+            while ($pending.Count) {
+                foreach ($entry in $pending.Pop().GetFileSystemInfos()) {
+                    if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '下载临时目录包含链接，已保留。' }
+                    if ($entry -is [IO.DirectoryInfo]) { $pending.Push($entry) }
+                }
+            }
+            [IO.Directory]::Delete($directory, $true)
+        }
+        try { [IO.Directory]::Delete($partials, $false) }
+        catch [IO.IOException] { } # A concurrent or resumable job can still own data.
+    } catch {
+        Write-LingoIoDiagnostic -Path (Join-Path $script:JobsRoot "$($Job.id).status.json") -Operation 'cleanup_partials' -Message $_.Exception.Message
+    }
+}
+
 function Sync-CurrentWorker {
     foreach ($id in @($script:ActiveWorkers.Keys)) {
         $process = $script:ActiveWorkers[$id]
@@ -771,6 +895,8 @@ function Sync-CurrentWorker {
             $job.etaSeconds = $null
             Save-StatusFromServer -Path $statusPath -Value $job
         }
+        Sync-JobArchive $job
+        Remove-CompletedJobPartials $job
         Sync-JobHistory $job
     }
 }
@@ -825,19 +951,100 @@ function Start-NextJob {
     }
 }
 
-function List-Jobs {
-    $jobs = [System.Collections.Generic.List[object]]::new()
-    foreach ($file in Get-ChildItem -LiteralPath $script:JobsRoot -Filter '*.status.json' -File) {
-        $job = Read-Status $file.FullName
-        if (-not $job) { continue }
-        Sync-JobHistory $job
-        if ($script:ActiveWorkers.ContainsKey([string]$job.id) -and $job.status -in @('queued', 'running', 'waiting_network') -and (Get-JobControl $job.id).action -eq 'pause') {
-            $job.status = 'pausing'
-            $job.message = '正在暂停并保存下载状态；合并、转换或校验会在安全位置暂停。'
-        }
-        [void]$jobs.Add($job)
+function New-JobStatusCacheEntry {
+    param([IO.FileInfo]$File, $Job)
+    $historyKey = $null
+    if ($Job.status -in @('completed', 'partial', 'failed')) {
+        $attempt = 0
+        if ([int]::TryParse([string](Get-HistoryField $Job 'attempt' 1), [ref]$attempt)) { $historyKey = "$($Job.id):$attempt" }
     }
-    return @($jobs | Sort-Object -Property createdAt -Descending)
+    return @{ Modified = $File.LastWriteTimeUtc; Length = $File.Length; Job = $Job; Display = $Job; Pausing = $false; HistoryKey = $historyKey; Json = $null }
+}
+
+function Update-JobList {
+    $files = [IO.DirectoryInfo]::new($script:JobsRoot).GetFiles('*.status.json')
+    $changed = $false
+    $present = 0
+    $historyFlushAttempted = $false
+    foreach ($file in $files) {
+        $path = $file.FullName
+        $entry = $script:JobStatusCache[$path]
+        if (-not $entry -or $entry.Modified -ne $file.LastWriteTimeUtc -or $entry.Length -ne $file.Length) {
+            $job = Read-Status $path
+            if (-not $job) {
+                if ($entry) { $script:JobStatusCache.Remove($path); $changed = $true }
+                continue
+            }
+            $entry = New-JobStatusCacheEntry -File $file -Job $job
+            $script:JobStatusCache[$path] = $entry
+            $changed = $true
+        }
+        $present++
+
+        if ($entry.HistoryKey -and (-not $script:SyncedJobAttempts.Contains($entry.HistoryKey) -or ($script:HistoryDirty -and -not $historyFlushAttempted))) {
+            $historyFlushAttempted = $true
+            Sync-JobHistory $entry.Job
+        }
+
+        $job = $entry.Job
+        $pausing = $script:ActiveWorkers.ContainsKey([string]$job.id) -and $job.status -in @('queued', 'running', 'waiting_network') -and (Get-JobControl $job.id).action -eq 'pause'
+        if ($pausing -ne $entry.Pausing) {
+            $entry.Pausing = $pausing
+            $entry.Json = $null
+            $entry.Display = $job
+            if ($pausing) {
+                $entry.Display = $job.PSObject.Copy()
+                $entry.Display.status = 'pausing'
+                $entry.Display.message = '正在暂停并保存下载状态；合并、转换或校验会在安全位置暂停。'
+            }
+            $changed = $true
+        }
+    }
+    if ($changed -or $present -ne $script:JobEntries.Count) {
+        $current = @{}
+        $entries = foreach ($file in $files) {
+            $path = $file.FullName
+            $entry = $script:JobStatusCache[$path]
+            if ($entry) {
+                $current[$path] = $entry
+                $entry
+            }
+        }
+        $script:JobEntries = @($entries | Sort-Object -Property { $_.Display.createdAt } -Descending)
+        $script:JobStatusCache = $current
+        $script:JobListJson = $null
+        $script:JobListETag = $null
+    }
+}
+
+function List-Jobs {
+    Update-JobList
+    foreach ($entry in $script:JobEntries) { $entry.Display }
+}
+
+function Send-JobList {
+    param($Context)
+    Update-JobList
+    if (-not $script:JobListJson) {
+        $items = foreach ($entry in $script:JobEntries) {
+            # The enclosing object and array consume two levels of the full response's depth.
+            if (-not $entry.Json) { $entry.Json = ConvertTo-Json -InputObject $entry.Display -Depth 10 -Compress }
+            $entry.Json
+        }
+        $json = '{"jobs":[' + ($items -join ',') + ']}'
+        $script:JobListJson = [Text.Encoding]::UTF8.GetBytes($json)
+        $script:JobListETag = '"' + [guid]::NewGuid().ToString('N') + '"'
+    }
+    $tags = ([string]$Context.Request.Headers['If-None-Match']).Split(',')
+    foreach ($tag in $tags) {
+        $tag = $tag.Trim()
+        if ($tag.StartsWith('W/', [StringComparison]::Ordinal)) { $tag = $tag.Substring(2) }
+        if ($tag -ceq $script:JobListETag -or $tag -ceq '*') {
+            Send-Bytes -Context $Context -Code 304 -ETag $script:JobListETag
+            return
+        }
+    }
+    Send-Bytes -Context $Context -Bytes $script:JobListJson -ContentType 'application/json; charset=utf-8' -ETag $script:JobListETag
 }
 
 function Get-TrayView {
@@ -873,13 +1080,14 @@ function Remove-JobRecord {
     if (-not $job) { throw '任务不存在。' }
     if ($script:ActiveWorkers.ContainsKey($Id) -or $job.status -notin @('completed', 'partial', 'failed', 'cancelled')) { throw '请先取消进行中或暂停的任务，再清除此记录。' }
     Sync-JobHistory $job
+    Sync-JobArchive $job -ThrowOnError
     $references = @($script:LinkHistory.failedLinks | Where-Object { [string]$_.jobId -eq $Id -or @($_.failedResources | Where-Object { [string]$_.jobId -eq $Id }).Count })
     if ($references.Count) {
         $config = Read-Status (Join-Path $script:JobsRoot "$Id.config.json")
         if ($config) { Save-StatusFromServer -Path (Join-Path $script:ArchivedJobsRoot "$Id.json") -Value @{ job = $job; config = $config } }
     }
+    Remove-CompletedJobPartials $job
     # Only files with this exact validated job ID in the metadata directory are removed.
-    # Downloaded media and partial transfer directories are intentionally outside this operation.
     $metadataRoot = [IO.Path]::GetFullPath($script:JobsRoot).TrimEnd('\') + '\'
     $files = @(Get-ChildItem -LiteralPath $script:JobsRoot -Filter "$Id.*" -File)
     foreach ($file in $files) {
@@ -907,7 +1115,7 @@ function Get-RemovalResult {
 
 function Serve-Static {
     param($Context, [string]$Name)
-    $types = @{ 'index.html' = 'text/html; charset=utf-8'; 'styles.css' = 'text/css; charset=utf-8'; 'app.js' = 'text/javascript; charset=utf-8'; 'batch.js' = 'text/javascript; charset=utf-8'; 'assets/icons/lingosave-app.png' = 'image/png'; 'assets/icons/lingosave-app-v2.ico' = 'image/x-icon' }
+    $types = @{ 'index.html' = 'text/html; charset=utf-8'; 'styles.css' = 'text/css; charset=utf-8'; 'app.js' = 'text/javascript; charset=utf-8'; 'batch.js' = 'text/javascript; charset=utf-8'; 'library.js' = 'text/javascript; charset=utf-8'; 'assets/icons/lingosave-app.png' = 'image/png'; 'assets/icons/lingosave-app-v2.ico' = 'image/x-icon' }
     if (-not $types.ContainsKey($Name)) { Send-Json $Context @{ error = 'Not found' } 404; return }
     $path = Join-Path $script:Root $Name
     if (-not [System.IO.File]::Exists($path)) { Send-Json $Context @{ error = 'Not found' } 404; return }
@@ -915,10 +1123,127 @@ function Serve-Static {
     Send-Bytes -Context $Context -Bytes $bytes -ContentType $types[$Name]
 }
 
+function Submit-LingoDownloadJob {
+    param($Body, [switch]$Background, [string]$JobId, [switch]$ValidateOnly)
+    if (-not $script:Ready -and -not $ValidateOnly) { throw $script:HealthError }
+    if ($JobId) {
+        if ($JobId -cnotmatch '\A[0-9a-f]{32}\z') { throw '任务标识无效。' }
+        $existing = Read-Status (Join-Path $script:JobsRoot "$JobId.status.json")
+        if ($existing) {
+            if ($existing.status -eq 'queued') { Enqueue-Job $JobId }
+            return $existing
+        }
+    }
+    $urls = Validate-Urls $body.urls
+    $selectedVideos = @{}
+    if ($null -ne $body.selectedVideos) {
+        if ($body.selectedVideos -isnot [pscustomobject]) { throw '视频选择格式无效。' }
+        foreach ($property in $body.selectedVideos.PSObject.Properties) {
+            if ($property.Name -cnotin $urls -or $property.Value -isnot [array] -or $property.Value.Count -lt 1) { throw '所选视频必须属于当前提交的来源。' }
+            foreach ($value in $property.Value) { if ($value -isnot [string] -or -not $value -or $value.Length -gt 4096 -or $value -match '[\r\n]') { throw '视频选择标识无效。' } }
+            $selectedVideos[$property.Name] = @($property.Value | Select-Object -Unique)
+        }
+    }
+    $resourceMode = $null -ne $body.parts
+    $parts = $null
+    $audioLanguages = @()
+    $sourceSelections = @{}
+    $autoSimplify = $false
+    if ($resourceMode) {
+        if ($body.parts -isnot [pscustomobject]) { throw '下载部件设置无效。' }
+        foreach ($partName in @('video', 'audio', 'subtitles')) {
+            $partProperty = $body.parts.PSObject.Properties[$partName]
+            if (-not $partProperty -or $partProperty.Value -isnot [bool]) { throw "部件 $partName 必须是布尔值。" }
+        }
+        $parts = @{ video = [bool]$body.parts.video; audio = [bool]$body.parts.audio; subtitles = [bool]$body.parts.subtitles }
+        if (-not ($parts.video -or $parts.audio -or $parts.subtitles)) { throw '至少选择一种下载部件。' }
+        if ($null -ne $body.autoSimplify -and $body.autoSimplify -isnot [bool]) { throw '自动简化设置无效。' }
+        $audioLanguages = Validate-LanguageList -Raw $body.audioLanguages -Label '音轨语言'
+        $sourceSelections = Validate-SourceSelections -Raw $body.sourceSelections -Urls $urls
+        $mode = 'resources'
+    } else {
+        $mode = if ($body.mode -in @('video', 'audio')) { [string]$body.mode } else { throw '仅支持视频或音频模式。' }
+    }
+    $supportedAudioFormats = @('original', 'mp3', 'aac', 'm4a')
+    $audioOutputFormats = @('original')
+    if ($null -ne $body.audioOutputFormats) {
+        if ($body.audioOutputFormats -isnot [array] -or $body.audioOutputFormats.Count -notin (1..$supportedAudioFormats.Count)) { throw '请选择有效的音频格式。' }
+        foreach ($outputFormat in $body.audioOutputFormats) {
+            if ($outputFormat -isnot [string] -or $outputFormat -cnotin $supportedAudioFormats) { throw '音频格式仅支持原始音频、MP3、AAC 和 M4A。' }
+        }
+        $audioOutputFormats = @($body.audioOutputFormats | Select-Object -Unique)
+        if (-not $resourceMode -and ('aac' -in $audioOutputFormats -or 'm4a' -in $audioOutputFormats)) { throw 'AAC 与 M4A 需要使用下载内容设置。' }
+    }
+    $quality = if ($body.quality -in @('720p', '1080p', '1440p', '2160p', 'best')) { [string]$body.quality } else { 'best' }
+    $container = if ($body.container -in @('mkv', 'mp4')) { [string]$body.container } else { 'mkv' }
+    $subtitleLanguages = if ($resourceMode) { Validate-LanguageList -Raw $body.subtitleLanguages -Label '字幕语言' } else { @() }
+    if (-not $resourceMode -and $null -ne $body.subtitleLanguages) {
+        if ($body.subtitleLanguages -isnot [array]) { throw '字幕语言格式无效。' }
+        $subtitleLanguages = @($body.subtitleLanguages | Where-Object { $_ -in @('fr', 'de', 'en', 'es', 'it', 'pt', 'zh') } | Select-Object -Unique)
+        if ($subtitleLanguages.Count -ne $body.subtitleLanguages.Count) { throw '字幕语言仅支持 fr、de、en、es、it、pt、zh。' }
+    }
+    $supportedSubtitleFormats = @('srt', 'vtt', 'txt', 'docx')
+    if (-not $resourceMode -and $body.subtitleFormat -in @('txt', 'docx')) { throw '纯文本字幕需要使用下载内容设置。' }
+    $subtitleFormat = if ($body.subtitleFormat -in $supportedSubtitleFormats) { ([string]$body.subtitleFormat).ToLowerInvariant() } else { 'srt' }
+    $subtitleFormats = @($subtitleFormat)
+    if ($null -ne $body.subtitleFormats) {
+        if (-not $resourceMode -or $body.subtitleFormats -isnot [array] -or $body.subtitleFormats.Count -notin (1..$supportedSubtitleFormats.Count)) { throw '请选择有效的字幕格式。' }
+        foreach ($format in $body.subtitleFormats) { if ($format -isnot [string] -or $format -cnotin $supportedSubtitleFormats) { throw '不支持所选字幕格式。' } }
+        $subtitleFormats = @($body.subtitleFormats | Select-Object -Unique)
+        if ($subtitleFormats.Count -eq 1) { $subtitleFormat = $subtitleFormats[0] }
+    }
+    $directory = Validate-Path $body.path
+    if ($ValidateOnly) {
+        return @{
+            path = $directory
+            parts = $(if ($parts) { [pscustomobject]$parts })
+            quality = $quality
+            container = $container
+            audioOutputFormats = $audioOutputFormats
+            audioLanguages = $audioLanguages
+            subtitleLanguages = $subtitleLanguages
+            subtitleFormats = $subtitleFormats
+        }
+    }
+    if (-not $Background) { Remember-LingoLinks -Urls $urls }
+    $id = if ($JobId) { $JobId } else { [guid]::NewGuid().ToString('N') }
+    $statusPath = Join-Path $script:JobsRoot "$id.status.json"
+    $configPath = Join-Path $script:JobsRoot "$id.config.json"
+    $archivePath = Join-Path $script:JobsRoot "$id.archive.txt"
+    $knownTotal = $null
+    if ($script:PreviewCache -and $script:PreviewCache.key -eq ($urls -join "`n") -and ([DateTime]::UtcNow - $script:PreviewCache.at).TotalMinutes -lt 30) { $knownTotal = $script:PreviewCache.total }
+    $cookieRevisions = @{}
+    $checkedSites = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($url in $urls) {
+        $site = Get-SiteFromUrl $url
+        if ($checkedSites.Add($site)) {
+            $metadata = Get-LingoCookieMetadata -Site $site -StoreRoot $script:DataRoot
+            if ($metadata) { $cookieRevisions[$site] = [string]$metadata.revision }
+        }
+    }
+    $job = @{ id = $id; status = 'queued'; createdAt = [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'); path = $directory; urls = @($urls); sourceCount = $urls.Count; total = $knownTotal; completed = 0; skipped = 0; failed = 0; currentTitle = $null; currentAsset = $null; progress = 0; speedBytesPerSecond = $null; downloadedBytes = $null; totalBytes = $null; etaSeconds = $null; error = $null; message = '已排队'; items = @() }
+    $config = @{ id = $id; urls = @($urls); path = $directory; mode = $mode; parts = $parts; audioLanguages = @($audioLanguages); audioOutputFormats = @($audioOutputFormats); autoSimplify = $autoSimplify; sourceSelections = $sourceSelections; selectedVideos = $selectedVideos; quality = $quality; container = $container; subtitleLanguages = @($subtitleLanguages); subtitleFormat = $subtitleFormat; subtitleFormats = $subtitleFormats; ytDlpPath = $script:YtDlp; ffmpegDirectory = (Split-Path -Parent $script:Ffmpeg); ffprobePath = $script:Ffprobe; denoPath = $script:Deno; statusPath = $statusPath; archivePath = $archivePath; storeRoot = $script:DataRoot; cookieRevisions = $cookieRevisions }
+    $job.attempt = 1
+    $config.attempt = 1
+    Save-StatusFromServer -Path $configPath -Value $config
+    Save-StatusFromServer -Path $statusPath -Value $job
+    Enqueue-Job $id
+    return $job
+}
+
 function Handle-Request {
     param($Context)
     $request = $Context.Request
     $path = $request.Url.AbsolutePath
+    if ($path -match '^/api/subscriptions(?:/|$)') {
+        $origin = $request.Headers['Origin']
+        if ($origin -and $origin -notin @("http://127.0.0.1:$Port", "http://localhost:$Port")) {
+            Send-Json $Context @{ error = '只接受本机界面发起的请求。' } 403
+            return
+        }
+        Invoke-LingoSubscriptionRequest -Context $Context -Path $path -Method $request.HttpMethod
+        return
+    }
     if ($request.HttpMethod -eq 'GET' -and $path -eq '/api/health') {
         $warnings = @()
         if (-not $script:Deno) { $warnings += '未找到 Deno，YouTube 某些视频或格式可能无法解析。' }
@@ -955,7 +1280,7 @@ function Handle-Request {
         return
     }
     if ($request.HttpMethod -eq 'GET' -and $path -eq '/api/jobs') {
-        Send-Json $Context @{ jobs = @(List-Jobs) }
+        Send-JobList $Context
         return
     }
     if ($request.HttpMethod -eq 'GET' -and $path -eq '/api/tray') {
@@ -1082,7 +1407,7 @@ function Handle-Request {
             }
             if ($job.status -notin @('failed', 'partial', 'cancelled')) { throw '此任务当前不能重试。' }
             $job = Queue-JobAgain -Id $id
-            Send-Json $Context @{ job = $job } 202
+            Send-Json $Context @{ job = $job; message = $job.message } 202
         } catch { Send-Json $Context @{ error = [string]$_.Exception.Message } 400 }
         return
     }
@@ -1129,6 +1454,41 @@ function Handle-Request {
         } catch { Send-Json $Context @{ error = [string]$_.Exception.Message } 400 }
         return
     }
+    if ($request.HttpMethod -eq 'GET' -and $path -eq '/api/archive') {
+        Sync-CurrentWorker
+        Update-JobList
+        $currentJobStatuses = @{}
+        foreach ($entry in $script:JobEntries) { $currentJobStatuses[[string]$entry.Job.id] = [string]$entry.Job.status }
+        Send-Json $Context (Get-LingoDownloadArchiveView -ArchiveRoot $script:DownloadArchiveRoot -CurrentJobStatuses $currentJobStatuses)
+        return
+    }
+    if ($request.HttpMethod -eq 'POST' -and $path -cmatch '^/api/archive/([0-9a-f]{32})/repair$') {
+        $id = $Matches[1]
+        $origin = $request.Headers['Origin']
+        if ($origin -and $origin -notin @("http://127.0.0.1:$Port", "http://localhost:$Port")) { Send-Json $Context @{ error = '只接受本机界面发起的请求。' } 403; return }
+        try {
+            Sync-CurrentWorker
+            $snapshot = Read-Status (Get-LingoArchiveSnapshotPath -ArchiveRoot $script:DownloadArchiveRoot -Id $id)
+            if (-not $snapshot -or [string]$snapshot.job.id -cne $id) { throw '下载归档不存在。' }
+            if (-not $snapshot.config.parts) { throw '此历史记录未保存可用于补齐的资源设置。' }
+            $targets = @(Get-LingoArchiveRepairTargets $snapshot)
+            if (-not $targets.Count) { throw '此归档目前没有可补齐的缺失文件。' }
+            $statusPath = Join-Path $script:JobsRoot "$id.status.json"
+            $configPath = Join-Path $script:JobsRoot "$id.config.json"
+            $current = Read-Status $statusPath
+            if ($current -and $current.status -notin @('completed','partial','failed','cancelled')) { throw '关联任务正在运行、排队或暂停。' }
+            if (-not $current -or -not [IO.File]::Exists($configPath)) {
+                Save-StatusFromServer -Path $configPath -Value $snapshot.config
+                Save-StatusFromServer -Path $statusPath -Value $snapshot.job
+                if ($snapshot.plan) {
+                    Save-StatusFromServer -Path (Join-Path $script:JobsRoot "$id.children\entries.json") -Value $snapshot.plan
+                }
+            }
+            $job = Queue-JobAgain -Id $id -RepairTargets $targets
+            Send-Json $Context @{ job = $job; message = '已提交补齐，将仅下载归档中缺失的文件。' } 202
+        } catch { Send-Json $Context @{ error = [string]$_.Exception.Message } 400 }
+        return
+    }
     if ($request.HttpMethod -eq 'POST' -and $path -eq '/api/reveal-file') {
         $origin = $request.Headers['Origin']
         if ($origin -and $origin -notin @("http://127.0.0.1:$Port", "http://localhost:$Port")) { Send-Json $Context @{ error = '只接受本机界面发起的请求。' } 403; return }
@@ -1170,11 +1530,7 @@ function Handle-Request {
             $body = Read-JsonBody $Context
             if ($body -isnot [pscustomobject] -or $body.url -isnot [string]) { throw '请求必须包含一条 URL。' }
             $url = (Validate-Urls @($body.url))[0]
-            $pending = 0
-            foreach ($file in Get-ChildItem -LiteralPath $script:InspectionsRoot -Filter '*.status.json' -File) {
-                $entry = Read-Status $file.FullName
-                if ($entry -and $entry.status -in @('queued', 'running')) { $pending++ }
-            }
+            $pending = $script:InspectionQueue.Count + [int][bool]$script:CurrentInspectionProcess
             if ($pending -ge 8) { Send-Json $Context @{ error = '已有 8 个资源解析正在排队，请稍后重试。' } 503; return }
             $id = [guid]::NewGuid().ToString('N')
             $statusPath = Join-Path $script:InspectionsRoot "$id.status.json"
@@ -1196,13 +1552,9 @@ function Handle-Request {
         if (-not $script:Ready) { Send-Json $Context @{ error = $script:HealthError } 503; return }
         try {
             $body = Read-JsonBody $Context
-            $urls = Validate-Urls $body.urls
             if ($path -eq '/api/preview') {
-                $pending = 0
-                foreach ($file in Get-ChildItem -LiteralPath $script:PreviewsRoot -Filter '*.status.json' -File) {
-                    $existing = Read-Status $file.FullName
-                    if ($existing -and $existing.status -in @('queued', 'running')) { $pending++ }
-                }
+                $urls = Validate-Urls $body.urls
+                $pending = $script:PreviewQueue.Count + [int][bool]$script:CurrentPreviewProcess
                 if ($pending -ge 8) { Send-Json $Context @{ error = '已有 8 个预览正在排队，请稍后重试。' } 503; return }
                 Remember-LingoLinks -Urls $urls
                 $id = [guid]::NewGuid().ToString('N')
@@ -1213,84 +1565,12 @@ function Handle-Request {
                 Save-StatusFromServer -Path $configPath -Value $config
                 Save-StatusFromServer -Path $statusPath -Value $status
                 $script:PreviewQueue.Enqueue($id)
-                Send-Json $Context @{ previewId = $id; status = 'queued' } 202
+                Send-Json $Context @{ previewId = $id; status = 'queued'; recentLinks = @($script:LinkHistory.recentLinks) } 202
                 return
             }
-            $selectedVideos = @{}
-            if ($null -ne $body.selectedVideos) {
-                if ($body.selectedVideos -isnot [pscustomobject]) { throw '视频选择格式无效。' }
-                foreach ($property in $body.selectedVideos.PSObject.Properties) {
-                    if ($property.Name -cnotin $urls -or $property.Value -isnot [array] -or $property.Value.Count -lt 1) { throw '所选视频必须属于当前提交的来源。' }
-                    foreach ($value in $property.Value) { if ($value -isnot [string] -or -not $value -or $value.Length -gt 4096 -or $value -match '[\r\n]') { throw '视频选择标识无效。' } }
-                    $selectedVideos[$property.Name] = @($property.Value | Select-Object -Unique)
-                }
-            }
-            $resourceMode = $null -ne $body.parts
-            $parts = $null
-            $audioLanguages = @()
-            $sourceSelections = @{}
-            $autoSimplify = $false
-            if ($resourceMode) {
-                if ($body.parts -isnot [pscustomobject]) { throw '下载部件设置无效。' }
-                foreach ($partName in @('video', 'audio', 'subtitles')) {
-                    $partProperty = $body.parts.PSObject.Properties[$partName]
-                    if (-not $partProperty -or $partProperty.Value -isnot [bool]) { throw "部件 $partName 必须是布尔值。" }
-                }
-                $parts = @{ video = [bool]$body.parts.video; audio = [bool]$body.parts.audio; subtitles = [bool]$body.parts.subtitles }
-                if (-not ($parts.video -or $parts.audio -or $parts.subtitles)) { throw '至少选择一种下载部件。' }
-                if ($null -ne $body.autoSimplify -and $body.autoSimplify -isnot [bool]) { throw '自动简化设置无效。' }
-                $audioLanguages = Validate-LanguageList -Raw $body.audioLanguages -Label '音轨语言'
-                $sourceSelections = Validate-SourceSelections -Raw $body.sourceSelections -Urls $urls
-                $mode = 'resources'
-            } else {
-                $mode = if ($body.mode -in @('video', 'audio')) { [string]$body.mode } else { throw '仅支持视频或音频模式。' }
-            }
-            $audioOutputFormats = @('original')
-            if ($null -ne $body.audioOutputFormats) {
-                if ($body.audioOutputFormats -isnot [array] -or $body.audioOutputFormats.Count -lt 1 -or $body.audioOutputFormats.Count -gt 2) { throw '请选择原始音频或 MP3，可同时选择。' }
-                foreach ($outputFormat in $body.audioOutputFormats) { if ($outputFormat -isnot [string] -or $outputFormat -cnotin @('original', 'mp3')) { throw '音频格式仅支持原始音频和 MP3。' } }
-                $audioOutputFormats = @($body.audioOutputFormats | Select-Object -Unique)
-            }
-            $quality = if ($body.quality -in @('720p', '1080p', '1440p', '2160p', 'best')) { [string]$body.quality } else { 'best' }
-            $container = if ($body.container -in @('mkv', 'mp4')) { [string]$body.container } else { 'mkv' }
-            $subtitleLanguages = if ($resourceMode) { Validate-LanguageList -Raw $body.subtitleLanguages -Label '字幕语言' } else { @() }
-            if (-not $resourceMode -and $null -ne $body.subtitleLanguages) {
-                if ($body.subtitleLanguages -isnot [array]) { throw '字幕语言格式无效。' }
-                $subtitleLanguages = @($body.subtitleLanguages | Where-Object { $_ -in @('fr', 'de', 'en', 'es', 'it', 'pt', 'zh') } | Select-Object -Unique)
-                if ($subtitleLanguages.Count -ne $body.subtitleLanguages.Count) { throw '字幕语言仅支持 fr、de、en、es、it、pt、zh。' }
-            }
-            if (-not $resourceMode -and $body.subtitleFormat -eq 'docx') { throw 'Word 字幕需要使用下载内容设置。' }
-            $subtitleFormat = if ($body.subtitleFormat -in @('srt', 'vtt', 'docx')) { ([string]$body.subtitleFormat).ToLowerInvariant() } else { 'srt' }
-            $subtitleFormats = @($subtitleFormat)
-            if ($null -ne $body.subtitleFormats) {
-                if (-not $resourceMode -or $body.subtitleFormats -isnot [array] -or $body.subtitleFormats.Count -notin (1..3)) { throw '请选择有效的字幕格式。' }
-                foreach ($format in $body.subtitleFormats) { if ($format -isnot [string] -or $format -cnotin @('srt','vtt','docx')) { throw '不支持所选字幕格式。' } }
-                $subtitleFormats = @($body.subtitleFormats | Select-Object -Unique)
-            }
-            $directory = Validate-Path $body.path
-            Remember-LingoLinks -Urls $urls
-            $id = [guid]::NewGuid().ToString('N')
-            $statusPath = Join-Path $script:JobsRoot "$id.status.json"
-            $configPath = Join-Path $script:JobsRoot "$id.config.json"
-            $archivePath = Join-Path $script:JobsRoot "$id.archive.txt"
-            $knownTotal = $null
-            if ($script:PreviewCache -and $script:PreviewCache.key -eq ($urls -join "`n") -and ([DateTime]::UtcNow - $script:PreviewCache.at).TotalMinutes -lt 30) { $knownTotal = $script:PreviewCache.total }
-            $cookieRevisions = @{}
-            foreach ($url in $urls) {
-                $site = Get-SiteFromUrl $url
-                if (-not $cookieRevisions.ContainsKey($site)) {
-                    $metadata = Get-LingoCookieMetadata -Site $site -StoreRoot $script:DataRoot
-                    if ($metadata) { $cookieRevisions[$site] = [string]$metadata.revision }
-                }
-            }
-            $job = @{ id = $id; status = 'queued'; createdAt = [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'); path = $directory; urls = @($urls); sourceCount = $urls.Count; total = $knownTotal; completed = 0; skipped = 0; failed = 0; currentTitle = $null; currentAsset = $null; progress = 0; speedBytesPerSecond = $null; downloadedBytes = $null; totalBytes = $null; etaSeconds = $null; error = $null; message = '已排队'; items = @() }
-            $config = @{ id = $id; urls = @($urls); path = $directory; mode = $mode; parts = $parts; audioLanguages = @($audioLanguages); audioOutputFormats = @($audioOutputFormats); autoSimplify = $autoSimplify; sourceSelections = $sourceSelections; selectedVideos = $selectedVideos; quality = $quality; container = $container; subtitleLanguages = @($subtitleLanguages); subtitleFormat = $subtitleFormat; subtitleFormats = $subtitleFormats; ytDlpPath = $script:YtDlp; ffmpegDirectory = (Split-Path -Parent $script:Ffmpeg); ffprobePath = $script:Ffprobe; denoPath = $script:Deno; statusPath = $statusPath; archivePath = $archivePath; storeRoot = $script:DataRoot; cookieRevisions = $cookieRevisions }
-            $job.attempt = 1
-            $config.attempt = 1
-            Save-StatusFromServer -Path $statusPath -Value $job
-            Save-StatusFromServer -Path $configPath -Value $config
-            Enqueue-Job $id
-            $response = @{ job = $job }
+            $job = Submit-LingoDownloadJob -Body $body
+            $directory = [string]$job.path
+            $response = @{ job = $job; recentLinks = @($script:LinkHistory.recentLinks) }
             if ($directory -cne $script:DefaultDownloadPath) {
                 try {
                     Save-StatusFromServer -Path $script:SettingsPath -Value @{
@@ -1311,7 +1591,7 @@ function Handle-Request {
             return
         }
     }
-    if ($request.HttpMethod -eq 'GET' -and $path -in @('/', '/index.html', '/styles.css', '/app.js', '/batch.js', '/assets/icons/lingosave-app.png', '/assets/icons/lingosave-app-v2.ico')) {
+    if ($request.HttpMethod -eq 'GET' -and $path -in @('/', '/index.html', '/styles.css', '/app.js', '/batch.js', '/library.js', '/assets/icons/lingosave-app.png', '/assets/icons/lingosave-app-v2.ico')) {
         $name = if ($path -eq '/') { 'index.html' } else { $path.TrimStart('/') }
         Serve-Static $Context $name
         return
@@ -1366,8 +1646,20 @@ try {
             $oldJob.etaSeconds = $null
             Save-StatusFromServer -Path $file.FullName -Value $oldJob
             if (-not $wasPaused) { Enqueue-Job ([string]$oldJob.id) }
+        } elseif ($oldJob) {
+            $script:JobStatusCache[$file.FullName] = New-JobStatusCacheEntry -File $file -Job $oldJob
         }
+        Sync-JobArchive $oldJob
+        Remove-CompletedJobPartials $oldJob
         Sync-JobHistory $oldJob
+    }
+    if ([IO.Directory]::Exists($script:ArchivedJobsRoot)) {
+        foreach ($file in Get-ChildItem -LiteralPath $script:ArchivedJobsRoot -Filter '*.json' -File) {
+            try {
+                $snapshot = Read-Status $file.FullName
+                Save-LingoDownloadArchive -ArchiveRoot $script:DownloadArchiveRoot -Job $snapshot.job -Config $snapshot.config
+            } catch { Write-LingoIoDiagnostic -Path $file.FullName -Operation 'archive_backfill' -Message $_.Exception.Message }
+        }
     }
     $cookieTempRoot = Join-Path (Join-Path $script:DataRoot 'credentials') 'tmp'
     if ([System.IO.Directory]::Exists($cookieTempRoot)) {
@@ -1378,6 +1670,7 @@ try {
     Write-Host "LingoSave 本机服务：http://127.0.0.1:$Port/"
     if (-not $script:Ready) { Write-Warning $script:HealthError }
     if (-not $script:Deno) { Write-Warning '未找到 Deno，YouTube 支持可能不完整。' }
+    Initialize-LingoSubscriptions
     while ($true) {
         if (-not (Test-LauncherAlive)) { break }
         if ([System.IO.File]::Exists($script:ShutdownPath)) { break }
@@ -1385,9 +1678,10 @@ try {
         Start-NextJob
         Sync-CurrentPreview
         Start-NextPreview
+        Sync-LingoSubscriptions
         Sync-CurrentInspection
         Start-NextInspection
-        if (-not $listener.Pending()) { Start-Sleep -Milliseconds 120; continue }
+        if (-not $listener.Server.Poll(120000, [System.Net.Sockets.SelectMode]::SelectRead)) { continue }
         $client = $listener.AcceptTcpClient()
         $context = $null
         try {
@@ -1400,6 +1694,7 @@ try {
         finally { try { $client.Close() } catch { } }
     }
 } finally {
+    Stop-LingoSubscriptionCheck
     Stop-CurrentInspection
     Stop-CurrentPreview
     Stop-CurrentWorker

@@ -57,6 +57,17 @@ function Resolve-LingoMediaEntryUrl {
 function Get-LingoSiteFailureHint {
     param([string]$Site, [string]$Message)
     $label = [string]((Get-LingoSiteDefinition -Id $Site).label)
+    if ($Site -eq 'radiofrance') {
+        if ($Message -match 'Radio France (?:pagination format is unsupported|repeats the same pagination cursor)\.') {
+            return 'Radio France 未返回有效的下一页，无法确认完整节目列表。'
+        }
+        if ($Message -match 'Radio France marks this episode as unavailable\.') {
+            return 'Radio France 已将本集标为不可用，目前无法下载。'
+        }
+        if ($Message -match 'Radio France currently provides no audio source for this episode\.') {
+            return 'Radio France 目前未提供本集音源，节目可能尚未发布或已下架。'
+        }
+    }
     if ($Message -match '(?i)logged.in|log.in.required|login.required|sign.in|use --cookies|fresh cookies|cookies.*needed|authentication required') {
         return "$label 要求登录验证。请在浏览器确认该视频可访问，再到设置中导入对应网站的 Cookie 后重新解析。"
     }

@@ -58,7 +58,8 @@ function Invoke-PreviewOne {
         $uri = [Uri]$Url
         $singleBilibiliPart = $site -eq 'bilibili' -and $uri.AbsolutePath -match '^/video/' -and $uri.Query -match '(?:^\?|&)p=[1-9][0-9]*(?:&|$)'
         $playlistOption = if ($singleBilibiliPart) { '--no-playlist' } else { '--yes-playlist' }
-        $arguments = @('--no-config', '--dump-single-json', '--flat-playlist', $playlistOption, '--no-abort-on-error', '--no-warnings', '--no-colors')
+        $onError = if ($config.subscriptionScan) { '--abort-on-error' } else { '--no-abort-on-error' }
+        $arguments = @('--no-config', '--dump-single-json', '--flat-playlist', $playlistOption, $onError, '--no-warnings', '--no-colors')
         if ($config.denoPath) { $arguments += @('--js-runtimes', "deno:$($config.denoPath)") }
         $metadata = Get-LingoCookieMetadata -Site $site -StoreRoot $storeRoot
         if ($metadata) {

@@ -10,7 +10,7 @@ $psExe=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $ffmpegDir='E:\ffmpeg\bin';$realYt=Join-Path $root 'tools\yt-dlp.exe'
 $processes=[Collections.Generic.List[object]]::new();$assertions=0
-$saved=@{};foreach($name in @('LINGO_SPEED_FIXTURE','LINGO_SPEED_REAL_YT','LINGO_SPEED_LOG','LINGO_SPEED_REAL_FFMPEG','LINGO_SPEED_DELAY','LINGO_SPEED_PROCESS_FAIL_ONCE')){$saved[$name]=[Environment]::GetEnvironmentVariable($name)}
+$saved=@{};foreach($name in @('LINGO_SPEED_FIXTURE','LINGO_SPEED_REAL_YT','LINGO_SPEED_LOG','LINGO_SPEED_REAL_FFMPEG','LINGO_SPEED_REAL_FFPROBE','LINGO_SPEED_PROCESS_RELEASE','LINGO_SPEED_PROCESS_FAIL_ONCE','LINGO_SPEED_REFRESH_ONCE')){$saved[$name]=[Environment]::GetEnvironmentVariable($name)}
 function Assert-Speed{param([bool]$Condition,[string]$Message);if(-not $Condition){throw $Message};$script:assertions++;Write-Host ('PASS '+$Message)}
 function Hash-Speed{param([string]$Text);$sha=[Security.Cryptography.SHA256]::Create();try{return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))).Replace('-','').Substring(0,16).ToLowerInvariant()}finally{$sha.Dispose()}}
 function New-SpeedCase{
@@ -44,7 +44,7 @@ try{
     # Reproduce cached metadata from a previous default format selection.
     $fixture.requested_formats=@($formats[0],$formats[2]);$fixture.requested_downloads=@(@{format_id='video+de';requested_formats=@($formats[0],$formats[2]);_filename='old-choice.mkv'});$fixture.format_id='video+de';$fixture.format='old default selection'
     $fixturePath=Join-Path $testRoot 'fixture.json';[void](Write-LingoJson $fixturePath $fixture -Depth 30)
-    $env:LINGO_SPEED_FIXTURE=$fixturePath;$env:LINGO_SPEED_REAL_YT=$realYt;$env:LINGO_SPEED_LOG=Join-Path $testRoot 'calls.log';$env:LINGO_SPEED_REAL_FFMPEG=Join-Path $ffmpegDir 'ffmpeg.exe';$env:LINGO_SPEED_DELAY='0'
+    $env:LINGO_SPEED_FIXTURE=$fixturePath;$env:LINGO_SPEED_REAL_YT=$realYt;$env:LINGO_SPEED_LOG=Join-Path $testRoot 'calls.log';$env:LINGO_SPEED_REAL_FFMPEG=Join-Path $ffmpegDir 'ffmpeg.exe';$env:LINGO_SPEED_REAL_FFPROBE=Join-Path $ffmpegDir 'ffprobe.exe'
     $adapterSource=@'
 using System;
 using System.IO;
@@ -56,8 +56,65 @@ public static class SpeedAdapter {
     static string Quote(string value) { if(value.Length>0 && value.All(c=>!Char.IsWhiteSpace(c)&&c!='"'))return value;StringBuilder s=new StringBuilder("\"");int n=0;foreach(char c in value){if(c=='\\'){n++;continue;}if(c=='"'){s.Append('\\',n*2+1);s.Append(c);n=0;continue;}s.Append('\\',n);n=0;s.Append(c);}s.Append('\\',n*2);s.Append('"');return s.ToString();}
     static string Arg(string[] args,string name){for(int i=0;i<args.Length-1;i++)if(args[i]==name)return args[i+1];return "";}
     static void Log(string line){string path=Environment.GetEnvironmentVariable("LINGO_SPEED_LOG");for(int i=0;i<20;i++){try{File.AppendAllText(path,DateTime.UtcNow.Ticks+"|"+line+"\n",new UTF8Encoding(false));return;}catch(IOException){Thread.Sleep(20);}}}
-    public static int Main(string[] args){Console.OutputEncoding=new UTF8Encoding(false);bool ffmpeg=Path.GetFileNameWithoutExtension(Process.GetCurrentProcess().MainModule.FileName)=="ffmpeg";if(ffmpeg){Log("processing");int delay;Int32.TryParse(Environment.GetEnvironmentVariable("LINGO_SPEED_DELAY"),out delay);Thread.Sleep(delay);}else if(args.Contains("--dump-single-json")&&!args.Contains("--load-info-json")){Log("inspect");Console.WriteLine(File.ReadAllText(Environment.GetEnvironmentVariable("LINGO_SPEED_FIXTURE"),Encoding.UTF8));return 0;}else{Log((args.Contains("--dump-single-json")?"select":"download")+"|"+Arg(args,"--format"));}
-    string exe=Environment.GetEnvironmentVariable(ffmpeg?"LINGO_SPEED_REAL_FFMPEG":"LINGO_SPEED_REAL_YT");string[] forwarded=ffmpeg?args:args.Concat(new string[]{"--proxy",""}).ToArray();ProcessStartInfo start=new ProcessStartInfo(exe,String.Join(" ",forwarded.Select(Quote)));start.UseShellExecute=false;start.CreateNoWindow=true;start.RedirectStandardOutput=true;start.RedirectStandardError=true;start.StandardOutputEncoding=Encoding.UTF8;start.StandardErrorEncoding=Encoding.UTF8;using(Process p=Process.Start(start)){var output=p.StandardOutput.ReadToEndAsync();var errors=p.StandardError.ReadToEndAsync();p.WaitForExit();Console.Write(output.Result);Console.Error.Write(errors.Result);if(ffmpeg&&p.ExitCode==0){string marker=Environment.GetEnvironmentVariable("LINGO_SPEED_PROCESS_FAIL_ONCE");if(!String.IsNullOrEmpty(marker)&&!File.Exists(marker)){File.WriteAllText(marker,"failure after valid temporary media");return 7;}}return p.ExitCode;}}
+    public static int Main(string[] args) {
+        Console.OutputEncoding = new UTF8Encoding(false);
+        string mode = Path.GetFileNameWithoutExtension(Process.GetCurrentProcess().MainModule.FileName);
+        bool ffmpeg = mode == "ffmpeg";
+        bool ffprobe = mode == "ffprobe";
+        if (ffmpeg) {
+            Log("processing");
+            string release = Environment.GetEnvironmentVariable("LINGO_SPEED_PROCESS_RELEASE");
+            DateTime deadline = DateTime.UtcNow.AddSeconds(22);
+            while (!String.IsNullOrEmpty(release) && !File.Exists(release) && DateTime.UtcNow < deadline) {
+                Thread.Sleep(20);
+            }
+        } else if (ffprobe) {
+            Log("probe|" + args.Last());
+        } else {
+            string info = Arg(args, "--load-info-json");
+            bool inspect = args.Contains("--dump-single-json");
+            if (inspect && String.IsNullOrEmpty(info)) {
+                Log("inspect");
+                Console.WriteLine(File.ReadAllText(Environment.GetEnvironmentVariable("LINGO_SPEED_FIXTURE"), Encoding.UTF8));
+                return 0;
+            }
+            Log((inspect ? "select" : "download") + "|" + Arg(args, "--format"));
+            if (File.Exists(info)) {
+                Log("prepared|" + File.GetLastWriteTimeUtc(info).Ticks);
+            }
+            string marker = Environment.GetEnvironmentVariable("LINGO_SPEED_REFRESH_ONCE");
+            if (!inspect && !String.IsNullOrEmpty(marker) && !File.Exists(marker)) {
+                File.WriteAllText(marker, "expired source");
+                Console.Error.WriteLine("ERROR: HTTP Error 403: expired source");
+                return 3;
+            }
+        }
+
+        string executableName = ffprobe ? "LINGO_SPEED_REAL_FFPROBE" : ffmpeg ? "LINGO_SPEED_REAL_FFMPEG" : "LINGO_SPEED_REAL_YT";
+        string exe = Environment.GetEnvironmentVariable(executableName);
+        string[] forwarded = ffmpeg || ffprobe ? args : args.Concat(new string[]{"--proxy", ""}).ToArray();
+        var start = new ProcessStartInfo(exe, String.Join(" ", forwarded.Select(Quote))) {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        using (Process process = Process.Start(start)) {
+            var output = process.StandardOutput.ReadToEndAsync();
+            var errors = process.StandardError.ReadToEndAsync();
+            process.WaitForExit();
+            Console.Write(output.Result);
+            Console.Error.Write(errors.Result);
+            string marker = Environment.GetEnvironmentVariable("LINGO_SPEED_PROCESS_FAIL_ONCE");
+            if (ffmpeg && process.ExitCode == 0 && !String.IsNullOrEmpty(marker) && !File.Exists(marker)) {
+                File.WriteAllText(marker, "failure after valid temporary media");
+                return 7;
+            }
+            return process.ExitCode;
+        }
+    }
 }
 '@
     $adapterCs=Join-Path $testRoot 'SpeedAdapter.cs';[IO.File]::WriteAllText($adapterCs,$adapterSource,[Text.UTF8Encoding]::new($false))
@@ -78,6 +135,34 @@ public static class SpeedAdapter {
     Assert-Speed (@($successfulRaw).Count -eq 0) 'completed item releases raw media cache after all final assets are verified'
     $callsBefore=$logs.Count;$again=Finish-SpeedCase $full (Start-SpeedCase $full);$callsAfter=[IO.File]::ReadAllLines($env:LINGO_SPEED_LOG).Count
     Assert-Speed ($again.status -eq 'completed' -and $callsAfter -eq $callsBefore) 'completed assets reuse verified outputs without any extractor or downloader invocation'
+    $variants = New-SpeedCase 'audio-variants' $false $true $false
+    $variantConfig = Read-LingoJson $variants.config -ThrowOnError
+    $variantConfig.sourceSelections.PSObject.Properties[$variants.url].Value.audioFormatIds = @('fr')
+    Set-LingoObjectField $variantConfig 'audioOutputFormats' @('original','mp3','aac','m4a')
+    Set-LingoObjectField $variantConfig 'ffprobePath' (Join-Path $processingRoot 'ffprobe.exe')
+    [IO.File]::Copy($adapterExe,$variantConfig.ffprobePath)
+    [void](Write-LingoJson $variants.config $variantConfig -Depth 30)
+    $beforeVariants = [IO.File]::ReadAllLines($env:LINGO_SPEED_LOG).Length
+    $variantResult = Finish-SpeedCase $variants (Start-SpeedCase $variants)
+    $variantAssets = @($variantResult.items[0].assets | Where-Object status -eq 'completed')
+    $variantCalls = @([IO.File]::ReadAllLines($env:LINGO_SPEED_LOG) | Select-Object -Skip $beforeVariants)
+    Assert-Speed ($variantResult.status -eq 'completed' -and $variantAssets.Count -eq 4) 'all four audio outputs complete from the same requested track'
+    Assert-Speed (@($variantCalls | Where-Object {$_ -match '\|select\|fr$'}).Count -eq 1) 'one yt-dlp format selection serves all four audio outputs'
+    Assert-Speed (@($variantCalls | Where-Object {$_ -match '\|probe\|.*\\raw\\.*\\media\.m4a$'}).Count -eq 1) 'one FFprobe invocation serves validation and all raw audio encoding decisions'
+    $preparedWrites = @($variantCalls | Where-Object {$_ -match '\|prepared\|\d+$'} | ForEach-Object {($_ -split '\|')[-1]} | Sort-Object -Unique)
+    Assert-Speed ($preparedWrites.Count -eq 1) 'format selection and transfer use the same prepared metadata file version'
+    $renewal = New-SpeedCase 'expired-playback' $false $true $false
+    $renewalConfig = Read-LingoJson $renewal.config -ThrowOnError
+    $renewalConfig.sourceSelections.PSObject.Properties[$renewal.url].Value.audioFormatIds = @('fr')
+    [void](Write-LingoJson $renewal.config $renewalConfig -Depth 30)
+    $beforeRenewal = [IO.File]::ReadAllLines($env:LINGO_SPEED_LOG).Length
+    $env:LINGO_SPEED_REFRESH_ONCE = Join-Path $testRoot 'refresh.marker'
+    $renewed = Finish-SpeedCase $renewal (Start-SpeedCase $renewal)
+    $env:LINGO_SPEED_REFRESH_ONCE = $null
+    $renewalCalls = @([IO.File]::ReadAllLines($env:LINGO_SPEED_LOG) | Select-Object -Skip $beforeRenewal)
+    $renewalWrites = @($renewalCalls | Where-Object {$_ -match '\|prepared\|\d+$'} | ForEach-Object {($_ -split '\|')[-1]} | Sort-Object -Unique)
+    Assert-Speed ($renewed.status -eq 'completed' -and @($renewalCalls | Where-Object {$_ -match '\|inspect$'}).Count -eq 2 -and
+        $renewalWrites.Count -eq 2) 'expired direct URL forces new inspection and prepares a new transfer snapshot'
     $envelope=@{version=1;url=$full.url;cookieRevision='v1';fetchedAt=[DateTime]::UtcNow.ToString('o');complete=$true;info=$fixture}
     Assert-Speed (Test-LingoMetadataFresh $envelope $full.url 'v1' -RequireComplete) 'complete fresh metadata accepted'
     Assert-Speed (-not(Test-LingoMetadataFresh $envelope $full.url 'v2' -RequireComplete)) 'Cookie revision mismatch rejects metadata reuse'
@@ -91,7 +176,7 @@ public static class SpeedAdapter {
     $itemHash=Hash-Speed ($legacy.url+'|speed-fixture');$assetHash=Hash-Speed 'audio:fr'
     $assetRoot=Join-Path $legacy.destination ('.lingosave-partials\'+$legacy.id+'\'+$itemHash+'\'+$assetHash);[void][IO.Directory]::CreateDirectory($assetRoot)
     $formatMetadata=@([ordered]@{id='fr';filesize=$formats[1].filesize;width=$null;height=$null;vcodec='none';acodec='aac'})
-    $descriptor=[ordered]@{mediaId='speed-fixture';assetKey='audio:fr';formatId='fr';rawKey=$null;source=$null;container='mkv';subtitleFormat='srt';formats=$formatMetadata}
+    $descriptor=[ordered]@{mediaId='speed-fixture';assetKey='audio:fr';formatId='fr';outputFormat='mp3';rawKey=$null;source=$null;container='mkv';subtitleFormat='srt';formats=$formatMetadata}
     $signature=Hash-Speed (ConvertTo-Json -InputObject $descriptor -Depth 10 -Compress)
     [void](Write-LingoJson (Join-Path $assetRoot 'resume.metadata.json') @{signature=$signature;descriptor=$descriptor;directory=$assetRoot} -Depth 15)
     $oldPart=Join-Path $assetRoot 'media.m4a.part';$bytes=[IO.File]::ReadAllBytes((Join-Path $source 'fr.m4a'));$seed=[byte[]]::new(4096);[Array]::Copy($bytes,$seed,4096);[IO.File]::WriteAllBytes($oldPart,$seed)
@@ -131,11 +216,13 @@ public static class SpeedAdapter {
     Assert-Speed ($retryDone.status -eq 'completed' -and $afterProcessorCalls -eq ($processorCalls+1)) 'retry reconverts valid-looking temporary output instead of treating failed processing as completed'
     $env:LINGO_SPEED_PROCESS_FAIL_ONCE=$null
     $sharedStore=Join-Path $testRoot 'shared-store';[void](Set-LingoTransferPolicy -StoreRoot $sharedStore -DownloadLimit 1 -ProcessingLimit 1)
-    $env:LINGO_SPEED_DELAY='2400';$one=New-SpeedCase 'overlap-one' $true $false $false $sharedStore;$two=New-SpeedCase 'overlap-two' $true $false $false $sharedStore
+    $env:LINGO_SPEED_PROCESS_RELEASE = Join-Path $testRoot 'processing-release.marker'
+    $one=New-SpeedCase 'overlap-one' $true $false $false $sharedStore;$two=New-SpeedCase 'overlap-two' $true $false $false $sharedStore
     $p1=Start-SpeedCase $one;$deadline=[DateTime]::UtcNow.AddSeconds(20)
     while((Read-LingoJson $one.status).phase -ne 'merge'){if($p1.HasExited -or [DateTime]::UtcNow -gt $deadline){throw 'First processing phase unavailable'};Start-Sleep -Milliseconds 40}
     $p2=Start-SpeedCase $two;$sawOverlap=$false;$deadline=[DateTime]::UtcNow.AddSeconds(15)
     while(-not$p2.HasExited -and [DateTime]::UtcNow -lt $deadline){$leases=@(Get-ChildItem -LiteralPath (Join-Path $sharedStore 'transfer-slots') -File -Filter '*.json');if(@($leases | Where-Object Name -like 'processing-*').Count -eq 1 -and @($leases | Where-Object Name -like 'download-*').Count -eq 1){$sawOverlap=$true;break};Start-Sleep -Milliseconds 20}
+    [IO.File]::WriteAllText($env:LINGO_SPEED_PROCESS_RELEASE, 'release processing')
     [void](Finish-SpeedCase $one $p1);[void](Finish-SpeedCase $two $p2)
     Assert-Speed ($sawOverlap) 'second real download overlaps first real FFmpeg stage with independent global slots'
     Assert-Speed (@(Get-ChildItem -LiteralPath (Join-Path $sharedStore 'transfer-slots') -File -Filter '*.json').Count -eq 0) 'successful workers release all global network and processing leases'

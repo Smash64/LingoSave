@@ -149,6 +149,7 @@ try {
     $id=Submit-ResourceJob -Urls @($playlist,$shared,$single)
     $done=Get-FinalJob $id
     Assert-ServerTest ($done.status -eq 'completed' -and $done.completed -eq 5 -and $done.failed -eq 0) 'mixed playlist and single source complete through real coordinator and resource workers'
+    Assert-ServerTest (-not [IO.Directory]::Exists((Join-Path $mediaRoot '.lingosave-partials'))) 'a successful task removes its temporary files and the empty partials directory'
     $directory=Get-PlaylistOutputDirectory -Job $done -SourceUrl $playlist
     Assert-ServerTest ($directory -eq (Join-Path $mediaRoot 'List')) 'playlist title creates the output subfolder under the selected save directory'
     $sharedDirectory=Get-PlaylistOutputDirectory -Job $done -SourceUrl $shared
@@ -159,8 +160,9 @@ try {
     Assert-ServerTest ($assets.Count -eq 15 -and @($assets | Where-Object {-not [IO.File]::Exists([string]$_.path)}).Count -eq 0) 'five playlist/single items each retain their full video, independent audio and subtitle files'
     $playlistAssets=@($done.items | Where-Object {[string]$_.sourceUrl -ceq $playlist} | ForEach-Object {@($_.assets)})
     Assert-ServerTest (@($playlistAssets | Where-Object {[IO.Path]::GetDirectoryName([string]$_.path) -ne $directory}).Count -eq 0 -and @($playlistAssets | Where-Object type -eq 'video').Count -eq 2 -and @($playlistAssets | Where-Object type -eq 'audio').Count -eq 2 -and @($playlistAssets | Where-Object type -eq 'subtitle').Count -eq 2) 'all three asset types of both playlist entries stay in the playlist folder'
-    $singleAssets=@($done.items | Where-Object {[string]$_.sourceUrl -ceq $single} | ForEach-Object {@($_.assets)})
-    Assert-ServerTest ($singleAssets.Count -eq 3 -and @($singleAssets | Where-Object {[IO.Path]::GetDirectoryName([string]$_.path) -ne $mediaRoot}).Count -eq 0) 'a single video mixed with a playlist keeps the original save directory'
+    $singleItem=$done.items | Where-Object {[string]$_.sourceUrl -ceq $single}
+    $singleAssets=@($singleItem.assets)
+    Assert-ServerTest ($singleAssets.Count -eq 3 -and [IO.Path]::GetDirectoryName([string]$singleItem.groupedDirectory) -eq $mediaRoot -and @($singleAssets | Where-Object {[IO.Path]::GetDirectoryName([string]$_.path) -ne $singleItem.groupedDirectory}).Count -eq 0) 'standalone video with three outputs gets its own folder under the original save directory'
     $persisted=Read-LingoJson -Path (Join-Path $jobsRoot "$id.config.json") -ThrowOnError
     Assert-ServerTest (@($persisted.playlistDirectories).Count -eq 2 -and $persisted.path -eq $mediaRoot) 'parent persists independent playlist mappings while keeping the original partial-transfer root'
     $entries=Read-LingoJson -Path (Join-Path $jobsRoot "$id.children\entries.json") -ThrowOnError
@@ -203,6 +205,8 @@ try {
     $failedId=Submit-ResourceJob -Urls @($failedSource) -AudioOnly -Language 'de'
     $failed=Get-FinalJob $failedId
     Assert-ServerTest ($failed.status -eq 'partial' -and $failed.failed -eq 1 -and $failed.completed -eq 1) 'one fixture child fails independently while its sibling audio remains completed'
+    $failurePartials=Join-Path $mediaRoot ('.lingosave-partials\'+$failedId)
+    Assert-ServerTest ([IO.Directory]::Exists($failurePartials)) 'a failed task keeps its own resumable data'
     $failureDirectory=Get-PlaylistOutputDirectory -Job $failed -SourceUrl $failedSource
     $history=(Invoke-TestApi 'GET' '/api/history').Json
     $record=@($history.failedLinks | Where-Object {$_.jobId -eq $failedId -and $_.status -eq 'unresolved'} | Select-Object -First 1)[0]
@@ -218,6 +222,7 @@ try {
     $historyRetry=Invoke-TestApi 'POST' ("/api/history/failed/$($record.id)/retry") @{}
     Assert-ServerTest ($historyRetry.Code -eq 202 -and $historyRetry.Json.job.id -eq $failedId) 'failed history restores the original task and retries only its failed child URL'
     $recovered=Get-FinalJob $failedId
+    Assert-ServerTest (-not [IO.Directory]::Exists($failurePartials)) 'a successful retry removes the recovered task partials'
     $recoveredDirectory=Get-PlaylistOutputDirectory -Job $recovered -SourceUrl $failedSource
     $recoveredConfig=Read-LingoJson -Path (Join-Path $jobsRoot "$failedId.config.json") -ThrowOnError
     $mappingRecovered=ConvertTo-Json -InputObject @($recoveredConfig.playlistDirectories) -Depth 10 -Compress
@@ -225,6 +230,46 @@ try {
     Assert-ServerTest (@($recovered.items | ForEach-Object {@($_.assets)} | Where-Object {$_.status -eq 'completed' -and [IO.Path]::GetDirectoryName([string]$_.path) -ne $failureDirectory}).Count -eq 0 -and @($completedPaths | Where-Object {-not [IO.File]::Exists([string]$_)}).Count -eq 0) 'history retry keeps both the recovered audio and existing sibling file in their original folder'
     $updatedHistory=(Invoke-TestApi 'GET' '/api/history').Json
     Assert-ServerTest (@($updatedHistory.failedLinks | Where-Object {$_.id -eq $record.id -and $_.status -eq 'resolved'}).Count -eq 1) 'successful retry resolves the failed-link history record'
+
+    $recoverChild='https://www.arte.tv/en/videos/acceptance-001/'
+    $otherChild='https://www.arte.tv/en/videos/acceptance-002/'
+    $marker=$env:LINGOSAVE_FAKE_FAIL_ONCE
+    $calls=$env:LINGOSAVE_FAKE_RESOURCE_LOG
+
+    [IO.File]::Delete($marker)
+    $mixedRetryId=Submit-ResourceJob -Urls @($failedSource,$single) -AudioOnly -Language 'de'
+    $mixedFailure=Get-FinalJob $mixedRetryId
+    Assert-ServerTest ($mixedFailure.status -eq 'partial' -and $mixedFailure.failed -eq 1 -and $mixedFailure.completed -eq 2) 'mixed retry fixture has one failed playlist episode'
+    $failedEpisode=$mixedFailure.items | Where-Object status -eq 'failed'
+    $originalFolder=Get-PlaylistOutputDirectory -Job $mixedFailure -SourceUrl $failedSource
+    $untouchedFiles=@($mixedFailure.items | Where-Object status -eq 'completed' | ForEach-Object {$_.assets.path})
+    $offset=[IO.File]::ReadAllLines($calls).Length
+    $mixedTicket=Invoke-TestApi 'POST' "/api/jobs/$mixedRetryId/retry" @{}
+    Assert-ServerTest ($mixedTicket.Code -eq 202 -and $mixedTicket.Json.job.id -eq $mixedRetryId) 'task retry queues the original mixed job'
+    $mixedDone=Get-FinalJob $mixedRetryId
+    $retried=Read-LingoJson -Path (Join-Path $jobsRoot "$mixedRetryId.config.json") -ThrowOnError
+    $newCalls=@([IO.File]::ReadAllLines($calls) | Select-Object -Skip $offset | Where-Object {$_ -like 'download|*'})
+    Assert-ServerTest ($mixedDone.status -eq 'completed' -and $mixedDone.completed -eq 3 -and @($retried.retryUrls).Count -eq 1 -and $retried.retryUrls[0] -ceq $failedEpisode.url) 'mixed task retry targets just its failed episode'
+    Assert-ServerTest ($newCalls.Count -eq 1 -and $newCalls[0].StartsWith("download|$recoverChild|")) 'task retry downloads neither a completed sibling nor the other task link'
+    $recoveredEpisode=$mixedDone.items | Where-Object {$_.url -ceq $recoverChild -and $_.sourceUrl -ceq $failedSource}
+    Assert-ServerTest ([IO.Path]::GetDirectoryName([string]$recoveredEpisode.assets[0].path) -eq $originalFolder -and @($untouchedFiles | Where-Object {-not [IO.File]::Exists([string]$_)}).Count -eq 0) 'mixed task retry saves into the original playlist folder and leaves existing files in place'
+
+    [IO.File]::Delete($marker)
+    $multi=Invoke-TestApi 'POST' '/api/jobs' @{urls=@($recoverChild,$otherChild);parts=@{video=$false;audio=$true;subtitles=$true};audioLanguages=@('de');subtitleLanguages=@('fr');subtitleFormat='srt';path=$mediaRoot}
+    Assert-ServerTest ($multi.Code -eq 202) 'standalone multi-link retry fixture accepted'
+    $multiId=[string]$multi.Json.job.id
+    $before=Get-FinalJob $multiId
+    $existingSubtitle=($before.items | Where-Object url -CEQ $recoverChild).assets | Where-Object {$_.type -eq 'subtitle' -and $_.status -eq 'completed'}
+    Assert-ServerTest ($before.status -eq 'partial' -and $before.failed -eq 1 -and [IO.Path]::GetDirectoryName([string]$existingSubtitle.path) -eq $mediaRoot) 'multi-link item succeeds on subtitles before its audio retry'
+    $offset=[IO.File]::ReadAllLines($calls).Length
+    $ticket=Invoke-TestApi 'POST' "/api/jobs/$multiId/retry" @{}
+    Assert-ServerTest ($ticket.Code -eq 202) 'task retry accepts the failed standalone link'
+    $after=Get-FinalJob $multiId
+    $newCalls=@([IO.File]::ReadAllLines($calls) | Select-Object -Skip $offset | Where-Object {$_ -like 'download|*'})
+    $finished=$after.items | Where-Object url -CEQ $recoverChild
+    $newAudio=$finished.assets | Where-Object type -eq 'audio'
+    Assert-ServerTest ($after.status -eq 'completed' -and $after.completed -eq 2 -and $newCalls.Count -eq 1 -and $newCalls[0].StartsWith("download|$recoverChild|audio|")) 'multi-link retry downloads only the failed resource'
+    Assert-ServerTest ([IO.File]::Exists([string]$existingSubtitle.path) -and [IO.Path]::GetDirectoryName([string]$newAudio.path) -eq $mediaRoot) 'multi-link retry retains the original standalone output directory and prior file'
 
     Stop-TestService
     Write-Host "PASS: $script:assertions playlist folder real API/coordinator/resource-worker assertions; synthetic local media only."

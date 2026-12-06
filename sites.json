@@ -32,12 +32,13 @@
   {
     "mediaType": "audio",
     "domains": [
-      "radiofrance.fr"
+      "radiofrance.fr",
+      "radiofrance-podcast.net"
     ],
     "id": "radiofrance",
-    "pathPattern": "^/(franceculture|franceinter|franceinfo|francemusique|fip|mouv)/podcasts/",
+    "pathPattern": "^/(?:(franceculture|franceinter|franceinfo|francemusique|fip|mouv)/podcasts/|podcast[0-9]+/[A-Za-z0-9_-]+\\.xml$)",
     "label": "Radio France",
-    "pathHint": "请提供 Radio France 播客单集或系列链接。"
+    "pathHint": "请提供 Radio France 播客单集、系列或官方 RSS 链接。"
   },
   {
     "id": "ina",

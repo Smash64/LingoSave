@@ -22,6 +22,7 @@ class Element {
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   async dispatchEvent(event) { event.currentTarget = this; event.target = this; await Promise.all((this.listeners[event.type] || []).map((fn) => fn(event))); }
   focus() { this.focused = true; }
+  scrollIntoView() { this.scrolledIntoView = true; }
   select() { this.selected = true; }
   querySelectorAll(selector) {
     const parts = selector.trim().split(/\s+/);
@@ -73,23 +74,35 @@ export async function runFrontendTests(rootPath) {
   const calls = [];
   const copied = [];
   const intervals = [];
+  const timeouts = new Map();
+  let timeoutId = 0;
+  let time = 0;
+  let jobsTagVersion = 0;
+  let jobsTagSnapshot;
   let historyGate = null;
   let jobsGate = null;
   let concurrency = 3;
   let failConcurrency = false;
+  let failPreview = false;
   let recent = [];
   let failed = [];
   let jobs = [];
+  let archives = [];
+  let subscriptions = [];
   let preview = { items: [{ kind: 'video', title: 'Video', url: 'https://example.test/video' }], totalVideos: 1 };
   let inspection = {
     mediaId: 'video1', autoSimplifyCandidate: true,
     audioTracks: [{ formatId: 'es', language: 'es', note: 'Track 1' }, { formatId: 'en10', language: 'en', note: 'Track 10' }, { formatId: 'en2', language: 'en', note: 'Track 2' }, { formatId: 'fr', language: 'fr', note: 'Track 1' }],
     subtitles: [{ rawKey: 'fr', language: 'fr', source: 'provided' }, { rawKey: 'en', language: 'en', source: 'auto' }, { rawKey: 'en', language: 'en', source: 'provided' }]
   };
+  function rememberLinks(urls) {
+    for (const url of urls) recent = [{ url }, ...recent.filter((entry) => entry.url !== url)].slice(0, 10);
+    return recent;
+  }
   const storage = new Map();
   const fetch = async (path, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : null;
-    calls.push({ path, method: options.method || 'GET', body });
+    calls.push({ path, method: options.method || 'GET', body, headers: options.headers });
     let data = {};
     if (path === '/api/health') data = { ready: true };
     else if (path === '/api/settings') {
@@ -101,15 +114,44 @@ export async function runFrontendTests(rootPath) {
     }
     else if (path === '/api/cookies') data = { sites: {}, supportedSites: siteCatalog };
     else if (path === '/api/history') { if (historyGate) await historyGate; data = { recentLinks: recent, failedLinks: failed }; }
-    else if (path === '/api/history/recent' && options.method === 'POST') { recent = body.urls.map((url) => ({ url })); data = { recentLinks: recent }; }
+    else if (path === '/api/history/recent' && options.method === 'POST') data = { recentLinks: rememberLinks(body.urls) };
     else if (path === '/api/history/recent/delete') recent = recent.filter((entry) => entry.url !== body.url);
     else if (path === '/api/history/recent' && options.method === 'DELETE') recent = [];
     else if (path === '/api/history/failed/delete') failed = failed.filter((entry) => entry.id !== body.id);
     else if (path === '/api/history/failed/clear') failed = [];
     else if (/\/api\/history\/failed\/.+\/retry/.test(path)) { data = { job: { id: 'retryjob', status: 'queued' } }; jobs = [data.job]; }
-    else if (path === '/api/preview') data = preview;
+    else if (path === '/api/archive') data = { archives };
+    else if (path === '/api/archive/record-1/repair') {
+      data = { job: { id: 'repairjob', status: 'queued' }, message: '补齐任务已加入队列' };
+      jobs = [data.job];
+    }
+    else if (path === '/api/subscriptions') {
+      if (options.method === 'POST') subscriptions = [{ id: 'sub1', url: body.url, title: 'Show', pending: [], status: 'idle', autoDownload: body.autoDownload }];
+      data = { subscriptions };
+    }
+    else if (path === '/api/subscriptions/sub1/check') {
+      subscriptions[0].pending = [{ id: 'new-1', title: 'A new episode' }];
+      data = { subscriptions };
+    }
+    else if (path === '/api/subscriptions/sub1/settings') {
+      subscriptions[0].autoDownload = body.autoDownload;
+      data = { subscriptions };
+    }
+    else if (path === '/api/subscriptions/sub1/download') {
+      subscriptions[0].pending = [];
+      data = { subscriptions, job: { id: 'subscriptionjob', status: 'queued' } };
+      jobs = [data.job];
+    }
+    else if (path === '/api/subscriptions/sub1' && options.method === 'DELETE') { subscriptions = []; data = { subscriptions }; }
+    else if (path === '/api/preview') {
+      if (failPreview) return { ok: false, status: 503, json: async () => ({ error: 'Preview queue busy' }) };
+      data = { ...preview, recentLinks: rememberLinks(body.urls) };
+    }
     else if (path === '/api/inspect') data = inspection;
-    else if (path === '/api/jobs' && options.method === 'POST') { data = { defaultDownloadPath: body.path, job: { id: 'createdjob', status: 'queued', path: body.path } }; jobs = [data.job]; }
+    else if (path === '/api/jobs' && options.method === 'POST') {
+      data = { defaultDownloadPath: body.path, recentLinks: rememberLinks(body.urls), job: { id: 'createdjob', status: 'queued', path: body.path } };
+      jobs = [data.job];
+    }
     else if (path === '/api/jobs/clear' || (/^\/api\/jobs\/[^/]+$/.test(path) && options.method === 'DELETE')) {
       const id = path === '/api/jobs/clear' ? null : decodeURIComponent(path.split('/').at(-1));
       const removedIds = jobs.filter((job) => ['completed', 'partial', 'failed', 'cancelled'].includes(job.status) && (!id || job.id === id)).map((job) => job.id);
@@ -117,23 +159,71 @@ export async function runFrontendTests(rootPath) {
       const retainedActive = jobs.filter((job) => !['completed', 'partial', 'failed', 'cancelled'].includes(job.status)).map((job) => job.id);
       data = { jobs, removedIds, retainedActive, removedCount: removedIds.length, remainingCount: jobs.length };
     }
-    else if (path === '/api/jobs') { data = JSON.parse(JSON.stringify({ jobs })); if (jobsGate) await jobsGate; }
+    else if (path === '/api/jobs') {
+      const snapshot = JSON.stringify({ jobs });
+      if (snapshot !== jobsTagSnapshot) {
+        jobsTagSnapshot = snapshot;
+        jobsTagVersion++;
+      }
+      const etag = '"' + jobsTagVersion + '"';
+      if (jobsGate) await jobsGate;
+      if (options.headers?.['If-None-Match'] === etag) {
+        return { ok: false, status: 304, json: async () => assert.fail('304 has no response body') };
+      }
+      return { ok: true, status: 200, headers: { get: () => etag }, json: async () => JSON.parse(snapshot) };
+    }
     else if (/\/api\/jobs\/j1\/(pause|resume)/.test(path)) { jobs = [{ ...jobs[0], status: path.endsWith('/pause') ? 'paused' : 'queued' }]; data = { job: jobs[0] }; }
     else if (path === '/api/reveal-file') data = { opened: true };
     return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(data)) };
   };
-  const context = vm.createContext({ document, console, Intl, fetch, Event: class { constructor(type, options = {}) { this.type = type; Object.assign(this, options); } }, CustomEvent: class { constructor(type, options) { this.type = type; Object.assign(this, options); } }, navigator: { clipboard: { writeText: async (url) => copied.push(url) } }, localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) }, setInterval: (callback, ms) => { intervals.push({ callback, ms }); return 0; }, setTimeout: () => 0, clearTimeout: () => {}, window: { addEventListener: () => {}, dispatchEvent: () => {}, scrollTo: () => {} } });
+  const context = vm.createContext({ document, console, Intl, URL, fetch, performance: { now: () => time }, Event: class { constructor(type, options = {}) { this.type = type; Object.assign(this, options); } }, CustomEvent: class { constructor(type, options) { this.type = type; Object.assign(this, options); } }, navigator: { clipboard: { writeText: async (url) => copied.push(url) } }, localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) }, setInterval: (callback, ms) => { intervals.push({ callback, ms }); return 0; }, setTimeout: (callback, ms) => { timeouts.set(++timeoutId, { callback, ms }); return timeoutId; }, clearTimeout: (id) => timeouts.delete(id), window: { addEventListener: () => {}, dispatchEvent: () => {}, scrollTo: () => {} } });
   vm.runInContext(await fs.readFile(`${rootPath}/app.js`, 'utf8'), context);
   vm.runInContext(await fs.readFile(`${rootPath}/batch.js`, 'utf8'), context);
+  vm.runInContext(await fs.readFile(rootPath + '/library.js', 'utf8'), context);
   const run = (code) => vm.runInContext(code, context);
   for (let i = 0; i < 30; i++) await Promise.resolve();
   assert.equal(run('batchState.online'), true);
-  assert.equal(intervals.find((interval) => interval.callback.name === 'refreshRealJobs').ms, 500, 'live progress polls every half second');
+  const jobPoll = () => [...timeouts.values()].find((timer) => timer.callback.name === 'refreshRealJobs');
+  assert.equal(jobPoll().ms, 3000, 'idle startup uses a slower task refresh');
+  jobs = [{ id: 'background-job', status: 'running', progress: 0.1, items: [] }];
+  await run('refreshRealJobs()');
+  assert.equal(document.querySelector('#nav-count').textContent, '1');
+  assert.equal(document.querySelectorAll('.real-task').length, 0, 'initial page updates the task count without building hidden task cards');
+  run("setPage('tasks')");
+  assert.equal(document.querySelectorAll('.real-task').length, 1);
+  assert.equal(jobPoll().ms, 500, 'visible active progress polls every half second');
+  let releaseCadence;
+  jobsGate = new Promise((resolve) => { releaseCadence = resolve; });
+  const cadencePoll = run('refreshRealJobs()');
+  time += 350;
+  releaseCadence();
+  jobsGate = null;
+  await cadencePoll;
+  assert.equal(jobPoll().ms, 150, 'response time counts toward the half-second polling interval');
+  const retainedJobs = run('batchState.lastJobs');
+  document.hidden = true;
+  const callsBeforeHidden = calls.length;
+  await document.dispatchEvent({ type: 'visibilitychange' });
+  assert.equal(jobPoll(), undefined, 'the hidden window pauses automatic task polling');
+  intervals.forEach(({ callback }) => callback());
+  assert.equal(calls.length, callsBeforeHidden, 'the hidden window pauses other automatic status checks');
+  document.hidden = false;
+  await document.dispatchEvent({ type: 'visibilitychange' });
+  for (let index = 0; index < 15; index++) await Promise.resolve();
+  assert.equal(calls.length, callsBeforeHidden + 1, 'returning to the window refreshes immediately');
+  assert.ok(calls.at(-1).headers['If-None-Match'], 'subsequent GETs send the last successful task snapshot tag');
+  assert.equal(run('batchState.lastJobs'), retainedJobs, '304 retains the existing snapshot in memory');
+  jobs = [];
+  await run('refreshRealJobs()');
+  assert.equal(jobPoll().ms, 3000, 'an idle task page also reduces polling');
+  run("setPage('batch')");
   assert.equal(calls.some((call) => call.path === '/api/inspect'), false);
 
   document.querySelector('#batch-urls').value = 'https://example.test/video';
   await run('previewBatch()');
   assert.equal(calls.some((call) => call.path === '/api/inspect'), false, 'basic preview must not inspect tracks');
+  assert.equal(calls.some((call) => call.path === '/api/history/recent' && call.method === 'POST'), false, 'accepted preview uses the recent links already persisted with the response');
+  assert.equal(run('batchState.recentLinks[0].url'), 'https://example.test/video');
   let trigger = document.querySelector('.inspection-trigger');
   await trigger.dispatchEvent({ type: 'click' });
   assert.equal(calls.filter((call) => call.path === '/api/inspect').length, 1);
@@ -197,7 +287,7 @@ export async function runFrontendTests(rootPath) {
   const choices = document.querySelectorAll('.video-choice input');
   assert.equal(choices.length, 1); assert.equal(choices[0].checked, true);
   const toolbar = document.querySelector('.video-choice-toolbar');
-  assert.equal(toolbar.querySelectorAll('button').length, 1);
+  assert.equal(toolbar.querySelectorAll('button').filter((button) => !button.hidden).length, 1);
   const toggle = toolbar.querySelector('button');
   assert.equal(toggle.textContent, '取消全选');
   await toggle.dispatchEvent({type:'click'});
@@ -214,15 +304,20 @@ export async function runFrontendTests(rootPath) {
   document.querySelector('#batch-path').value = 'C:\\Recently used';
   await run('startBatch()');
   const submitted = calls.findLast((call) => call.path === '/api/jobs' && call.method === 'POST').body;
+  assert.equal(calls.some((call) => call.path === '/api/history/recent' && call.method === 'POST'), false, 'accepted job avoids a duplicate history write');
+  assert.equal(run('batchState.recentLinks[0].url'), 'https://example.test/playlist');
+  assert.equal(document.querySelector('#batch-preview-list').children.length, 0, 'submitted playlist releases hidden preview nodes');
+  assert.equal(run('batchState.videoChoiceInputs.length'), 0);
+  assert.equal(run('batchState.sourceOwners.size'), 0, 'inactive playlist rows do not retain ownership records');
   assert.equal(submitted.autoSimplify, false);
   assert.equal(submitted.parts.audio, false);
   assert.equal(document.querySelector('#batch-path').value, submitted.path, 'the next job defaults to the folder just used');
   assert.deepEqual(submitted.audioOutputFormats, ['original']);
-  const originalOption = document.querySelector('#batch-audio-formats input[value="original"]');
-  const mp3Option = document.querySelector('#batch-audio-formats input[value="mp3"]');
-  for (const formats of [[], ['mp3'], ['original', 'mp3']]) {
+  const audioOptions = document.querySelectorAll('#batch-audio-formats input');
+  assert.deepEqual(audioOptions.map((option) => option.value), ['original', 'mp3', 'aac', 'm4a']);
+  for (const formats of [[], ['mp3'], ['original', 'mp3'], ['aac'], ['m4a'], ['original', 'mp3', 'aac', 'm4a']]) {
     document.querySelector('#batch-part-audio').checked = true;
-    originalOption.checked = formats.includes('original'); mp3Option.checked = formats.includes('mp3');
+    for (const option of audioOptions) option.checked = formats.includes(option.value);
     document.querySelector('#batch-urls').value = 'https://example.test/formats'; run('updateBatchInput()');
     document.querySelector('#batch-path').value = 'C:\\Downloads';
     const before = calls.filter((call) => call.path === '/api/jobs').length;
@@ -230,7 +325,7 @@ export async function runFrontendTests(rootPath) {
     if (!formats.length) { assert.equal(calls.filter((call) => call.path === '/api/jobs').length, before); assert.ok(document.querySelector('#batch-start-error').textContent.includes('音频格式')); }
     else assert.deepEqual(calls.findLast((call) => call.path === '/api/jobs' && call.method === 'POST').body.audioOutputFormats, formats);
   }
-  originalOption.checked = true; mp3Option.checked = false;
+  for (const option of audioOptions) option.checked = option.value === 'original';
   const defaultAudio = document.querySelector('#default-part-audio');
   run("setPage('settings')");
   const settingsWrites = () => calls.filter((call) => call.path === '/api/settings' && call.method === 'POST').length;
@@ -258,20 +353,23 @@ export async function runFrontendTests(rootPath) {
   const englishSubtitles = document.querySelector('#batch-subtitle-box input[value="en"]');
   document.querySelector('#batch-part-audio').checked = true;
   quality.value = '720p'; container.value = 'mp4'; subtitleFormat.checked = true;
-  englishAudio.checked = true; englishSubtitles.checked = true; mp3Option.checked = true;
+  englishAudio.checked = true; englishSubtitles.checked = true;
+  for (const option of audioOptions) option.checked = true;
   rememberedPath.value = 'D:\\Remembered';
   run("setPage('tasks')");
   quality.value = '1080p'; container.value = 'mkv'; subtitleFormat.checked = false;
-  englishAudio.checked = false; englishSubtitles.checked = false; mp3Option.checked = false;
+  englishAudio.checked = false; englishSubtitles.checked = false;
+  for (const option of audioOptions) option.checked = false;
   document.querySelector('#batch-part-audio').checked = false;
   rememberedPath.value = '';
   run('restoreDownloadOptions()');
   assert.equal(document.querySelector('#batch-part-audio').checked, true);
   assert.equal(quality.value, '720p'); assert.equal(container.value, 'mp4'); assert.equal(subtitleFormat.checked, true);
-  assert.ok(englishAudio.checked && englishSubtitles.checked && mp3Option.checked);
+  assert.ok(englishAudio.checked && englishSubtitles.checked && audioOptions.every((option) => option.checked));
   assert.equal(rememberedPath.value, 'D:\\Remembered');
   quality.value = '1080p'; container.value = 'mkv'; subtitleFormat.checked = false;
-  englishAudio.checked = false; englishSubtitles.checked = false; mp3Option.checked = false;
+  englishAudio.checked = false; englishSubtitles.checked = false;
+  for (const option of audioOptions) option.checked = option.value === 'original';
   document.querySelector('#batch-part-audio').checked = false;
 
   assert.equal(document.querySelector('#batch-part-audio').checked, false);
@@ -354,13 +452,17 @@ export async function runFrontendTests(rootPath) {
   assert.equal(card.querySelector('.job-pause').hidden, true);
   await card.querySelector('.job-resume').dispatchEvent({ type: 'click' });
   assert.equal(calls.filter((call) => call.path === '/api/jobs/j1/resume').length, 1);
-  jobs = [{ id: 'j1', status: 'completed', items: [{ title: 'Finished', status: 'completed', assets: [{ type: 'video', status: 'completed', path: 'C:\\Downloads\\Finished.mp4' }, { type: 'audio', status: 'completed', path: 'C:\\Downloads\\Finished.m4a' }] }] }];
+  jobs = [{ id: 'j1', status: 'completed', items: [{ title: 'Finished', status: 'completed', assets: [{ type: 'video', status: 'completed', path: 'C:\\Downloads\\Finished.mp4' }, { type: 'audio', outputFormat: 'm4a', status: 'completed', path: 'C:\\Downloads\\Finished.m4a' }, { type: 'audio', outputFormat: 'aac', status: 'completed', path: 'C:\\Downloads\\Finished.aac' }] }] }];
   await run('refreshRealJobs()');
   const folder = document.querySelector('.folder-open-button');
   assert.ok(folder);
   await folder.dispatchEvent({ type: 'click' });
   assert.deepEqual(calls.findLast((call) => call.path === '/api/reveal-file').body, { jobId: 'j1', path: 'C:\\Downloads\\Finished.mp4' });
   const finishedCard = document.querySelector('.real-task');
+  const finishedDetails = finishedCard.querySelector('.job-items');
+  finishedDetails.open = true;
+  await finishedDetails.dispatchEvent({ type: 'toggle' });
+  assert.deepEqual(finishedCard.querySelectorAll('.job-asset strong').map((name) => name.textContent), ['视频', '独立音轨（M4A）', '独立音轨（AAC）']);
   await run('refreshRealJobs()');
   assert.equal(document.querySelector('.real-task').querySelector('.folder-open-button'), folder, 'same completed snapshot preserves the correct folder button');
   jobs = [{ ...jobs[0], items: [{ ...jobs[0].items[0], assets: [{ type: 'video', status: 'completed', path: 'C:\\新目录\\已改名 高清.mp4' }] }] }, { id: 'j2', status: 'completed', items: [{ title: 'Other job', status: 'completed', assets: [{ type: 'video', status: 'completed', path: 'C:\\Downloads\\Finished.mp4' }] }] }];
@@ -421,8 +523,11 @@ export async function runFrontendTests(rootPath) {
   const playlistList = playlistCard.querySelector('.job-item-list');
   assert.equal(playlistList.children.length, 80, 'every playlist item remains reachable in the list');
   playlistList.scrollTop = 180;
+  const unchangedRows = [...playlistList.children];
   jobs[0].items[25].progress = 0.7;
   await run('refreshRealJobs()');
+  assert.equal(playlistList.children.filter((row, index) => row === unchangedRows[index]).length, 79, 'progress in one episode retains the other playlist rows');
+  assert.ok(playlistList.children[25].textContent.includes('进度 70%'));
   assert.equal(playlistList.scrollTop, 180, 'live polling preserves the user scroll position');
   assert.equal(playlistList.parentElement, playlistDetails, 'only item details scroll, the task progress remains outside');
   const css = await fs.readFile(`${rootPath}/styles.css`, 'utf8');
@@ -513,5 +618,100 @@ export async function runFrontendTests(rootPath) {
   const pageHtml = await fs.readFile(`${rootPath}/index.html`, 'utf8');
   assert.ok(pageHtml.includes('<title>LingoSave · 媒体下载</title>'));
 
-  return { passed: true, scenarios: ['original audio default, MP3 and dual selections, empty selection validation', 'dynamic multi-site support list and credential controls', 'Radio France series preview and audio file reveal', 'audio task type and neutral window title', 'manual inspection', 'English natural sorting', 'ARTE five audio identities and main-track defaults', 'ARTE manual description and multilingual format selections', 'stable track choices', 'cache and refresh', 'playlist entry payload', 'audio-only and subtitle-only submissions without inspection', 'parallel task setting and failed save rollback', 'sequential fractional progress JSON snapshots', 'history I/O does not block progress', 'pause/resume and network state', 'completed video folder identity after polling and rename', 'single and bulk task record clearing retains active tasks', 'stale polling response cannot restore removed tasks', 'scrollable playlist details preserve position during polling', 'unavailable selected resources display skipped reasons', 'recent and failed history controls', 'Bilibili subtitles require login or retry notices'] };
+  {
+    // Archived episodes are filtered only on demand, and file repair queues the original archive.
+    const topicUrl = 'https://www.radiofrance.fr/franceculture/podcasts/selection-sample?p=2';
+    const episodeUrls = ['https://www.radiofrance.fr/franceculture/podcasts/sample-123001', 'https://www.radiofrance.fr/franceculture/podcasts/sample-123002', 'https://www.radiofrance.fr/franceculture/podcasts/sample-123003'];
+    archives = [
+      { id: 'record-1', title: 'Curated show', sources: [topicUrl], missing: 1, total: 1, repairable: true,
+        items: [{ id: 'kept', url: episodeUrls[0], sourceUrl: topicUrl, title: 'Archived episode', missing: 1, site: 'radiofrance',
+          assets: [{ type: 'subtitle', format: 'srt', path: 'C:/Downloads/Show/Archived episode.srt', exists: false }] }] },
+      { id: 'other-platform', title: 'Different platform', sources: ['https://www.arte.tv/fr/videos/other/'], missing: 0, total: 1,
+        items: [{ id: 'unseen', url: 'https://www.arte.tv/fr/videos/other/', title: 'Other', missing: 0, site: 'arte', assets: [] }] }
+    ];
+    const playlistEntries = [
+      { id: 'kept', url: episodeUrls[0], title: 'Archived episode' },
+      { id: 'unseen', url: episodeUrls[1], title: 'New episode' },
+      { id: 'unchecked', url: episodeUrls[2], title: 'Manually unchecked' }
+    ];
+    preview = { items: [{ kind: 'playlist', title: 'Curated show', platform: 'Radio France', url: topicUrl, entries: playlistEntries }], totalVideos: 3 };
+    document.querySelector('#batch-urls').value = topicUrl;
+    await run('previewBatch()');
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    const badges = document.querySelectorAll('.library-badge');
+    assert.equal(badges[0].textContent, '归档缺 1 个文件');
+    assert.equal(badges[1].hidden, true, 'an identical ID on a different platform is not an archive match');
+    const choices = document.querySelectorAll('.video-choice input');
+    choices[2].checked = false;
+    await choices[2].dispatchEvent({ type: 'change' });
+    await document.querySelector('#choose-unarchived').dispatchEvent({ type: 'click' });
+    assert.deepEqual(choices.map((input) => input.checked), [false, true, false], 'filtering archived items must keep the user’s unchecked episodes');
+    assert.deepEqual(JSON.parse(JSON.stringify(run('chosenPreviewSources().selectedVideos'))), { [topicUrl]: ['unseen'] });
+    await badges[0].dispatchEvent({ type: 'click' });
+    assert.equal(document.querySelector('#download-archives-panel').open, true);
+    assert.ok(document.querySelector('#download-archives').textContent.includes('Archived episode.srt'));
+    const archiveList = document.querySelector('#download-archives');
+    const firstArchive = archiveList.children[0];
+    const expandedItems = firstArchive.querySelector('ol');
+    expandedItems.scrollTop = 70;
+    const refreshArchives = document.querySelector('#refresh-download-archives');
+    await refreshArchives.dispatchEvent({ type: 'click' });
+    archives[1].title = 'Updated title';
+    await refreshArchives.dispatchEvent({ type: 'click' });
+    assert.equal(archiveList.children[0], firstArchive, 'refreshing a changed sibling archive preserves the existing card');
+    assert.equal(firstArchive.querySelector('ol'), expandedItems, 'unchanged open file details are not duplicated or collapsed');
+    assert.equal(expandedItems.scrollTop, 70);
+    const archiveSearch = document.querySelector('#archive-search');
+    archiveSearch.value = 'Archived episode';
+    await archiveSearch.dispatchEvent({ type: 'input' });
+    assert.deepEqual(archiveList.children, [firstArchive]);
+    archiveSearch.value = '';
+    await archiveSearch.dispatchEvent({ type: 'input' });
+    assert.equal(archiveList.children[0], firstArchive);
+    assert.ok(archiveList.children[1].textContent.includes('Updated title'));
+    const repair = firstArchive.querySelector('.history-button');
+    await repair.dispatchEvent({ type: 'click' });
+    assert.ok(calls.some((call) => call.path === '/api/archive/record-1/repair' && call.method === 'POST'));
+    assert.ok(document.querySelector('#page-tasks').classList.contains('is-visible'));
+
+    run("setPage('history')");
+    const subscriptionPanel = document.querySelector('#subscriptions-panel');
+    subscriptionPanel.open = true;
+    await subscriptionPanel.dispatchEvent({ type: 'toggle' });
+    document.querySelector('#batch-path').value = 'C:/Downloads';
+    document.querySelector('#batch-part-video').checked = true;
+    document.querySelector('#batch-part-audio').checked = true;
+    for (const option of audioOptions) option.checked = ['aac', 'm4a'].includes(option.value);
+    document.querySelector('#subscription-url').value = topicUrl;
+    await document.querySelector('#subscription-form').dispatchEvent({ type: 'submit', preventDefault() {} });
+    const add = calls.find((call) => call.path === '/api/subscriptions' && call.method === 'POST');
+    assert.deepEqual([add.body.url, add.body.options.path, add.body.autoDownload], [topicUrl, 'C:/Downloads', false]);
+    assert.deepEqual(add.body.options.audioOutputFormats, ['aac', 'm4a']);
+    function subscriptionButton(label) {
+      return document.querySelector('#subscriptions-list').querySelectorAll('.history-button').find((button) => button.textContent === label);
+    }
+    await subscriptionButton('检查更新').dispatchEvent({ type: 'click' });
+    assert.ok(document.querySelector('#subscriptions-list').textContent.includes('A new episode'));
+    assert.ok(document.querySelector('#subscription-pending-count').textContent.includes('1 项待下载'));
+    await subscriptionButton('开启自动下载').dispatchEvent({ type: 'click' });
+    assert.ok(calls.some((call) => call.path === '/api/subscriptions/sub1/settings' && call.body.autoDownload === true));
+    await subscriptionButton('下载新增节目').dispatchEvent({ type: 'click' });
+    assert.ok(calls.some((call) => call.path === '/api/subscriptions/sub1/download'));
+    assert.ok(document.querySelector('#page-tasks').classList.contains('is-visible'));
+    run("setPage('history')");
+    await subscriptionButton('取消订阅').dispatchEvent({ type: 'click' });
+    assert.ok(calls.some((call) => call.path === '/api/subscriptions/sub1' && call.method === 'DELETE'));
+    assert.ok(document.querySelector('#subscriptions-list').textContent.includes('暂无订阅'));
+
+  }
+
+  failPreview = true;
+  document.querySelector('#batch-urls').value = 'https://example.test/rejected-preview';
+  await run('previewBatch()');
+  for (let i = 0; i < 15; i++) await Promise.resolve();
+  assert.equal(document.querySelector('#batch-input-error').textContent, 'Preview queue busy');
+  assert.equal(calls.filter((call) => call.path === '/api/history/recent' && call.method === 'POST').length, 1, 'a rejected but valid attempt still records its input');
+  assert.equal(run('batchState.recentLinks[0].url'), 'https://example.test/rejected-preview');
+
+  return { passed: true, scenarios: ['original audio default, MP3/AAC/M4A selections and labels, remembered settings, empty selection validation', 'dynamic multi-site support list and credential controls', 'Radio France series preview and audio file reveal', 'audio task type and neutral window title', 'manual inspection', 'English natural sorting', 'ARTE five audio identities and main-track defaults', 'ARTE manual description and multilingual format selections', 'stable track choices', 'cache and refresh', 'playlist entry payload', 'audio-only and subtitle-only submissions without inspection', 'parallel task setting and failed save rollback', 'sequential fractional progress JSON snapshots', 'history I/O does not block progress', 'pause/resume and network state', 'completed video folder identity after polling and rename', 'single and bulk task record clearing retains active tasks', 'stale polling response cannot restore removed tasks', 'scrollable playlist details retain unchanged rows and preserve position', 'adaptive polling and conditional snapshots', 'unavailable selected resources display skipped reasons', 'recent and failed history controls', 'Bilibili subtitles require login or retry notices', 'archive matches, stable expanded details, selective filtering and original-job repair', 'accepted requests reuse server history and rejected attempts remain recorded', 'subscription options, update checks, queue and opt-in auto download'] };
 }
