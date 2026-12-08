@@ -32,7 +32,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 
 # KILL_ON_JOB_CLOSE protects grandchildren even if the coordinator crashes.
 Add-Type -TypeDefinition 'using System; using System.ComponentModel; using System.Diagnostics; using System.Runtime.InteropServices; public sealed class LingoCoordinatorProcessJob : IDisposable { [StructLayout(LayoutKind.Sequential)] private struct Basic { public long a,b; public uint flags; public IntPtr min,max; public uint count; public IntPtr affinity; public uint priority,schedule; } [StructLayout(LayoutKind.Sequential)] private struct IO { public ulong a,b,c,d,e,f; } [StructLayout(LayoutKind.Sequential)] private struct Limits { public Basic basic; public IO io; public IntPtr a,b,c,d; } [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern IntPtr CreateJobObject(IntPtr a,string n); [DllImport("kernel32.dll",SetLastError=true)] private static extern bool SetInformationJobObject(IntPtr h,int c,IntPtr p,uint n); [DllImport("kernel32.dll",SetLastError=true)] private static extern bool AssignProcessToJobObject(IntPtr h,IntPtr p); [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h); private IntPtr handle; public LingoCoordinatorProcessJob() { handle=CreateJobObject(IntPtr.Zero,null); if(handle==IntPtr.Zero) throw new Win32Exception(); Limits v=new Limits(); v.basic.flags=0x2000; int n=Marshal.SizeOf(v); IntPtr p=Marshal.AllocHGlobal(n); try { Marshal.StructureToPtr(v,p,false); if(!SetInformationJobObject(handle,9,p,(uint)n)) { CloseHandle(handle); handle=IntPtr.Zero; throw new Win32Exception(); } } finally {Marshal.FreeHGlobal(p);} } public bool Add(Process p) {return AssignProcessToJobObject(handle,p.Handle);} public void Dispose(){if(handle!=IntPtr.Zero){CloseHandle(handle);handle=IntPtr.Zero;}} }'
-$script:processJob = [LingoCoordinatorProcessJob]::new()
+$script:processJob = if ($script:LingoWindows) { [LingoCoordinatorProcessJob]::new() }
 
 function Save-CoordinatorStatus {
     param([switch]$Force)
@@ -137,7 +137,7 @@ function Quote-CoordinatorArgument {
 function Stop-CoordinatorProcess {
     param([Diagnostics.Process]$Process)
     if(-not $Process){return}
-    try{if(-not $Process.HasExited){& (Join-Path $env:WINDIR 'System32\taskkill.exe') /PID $Process.Id /T /F *> $null;[void]$Process.WaitForExit(3000)}}catch{}
+    Stop-LingoProcessTree -Process $Process
     try{if(-not $Process.HasExited){$Process.Kill();[void]$Process.WaitForExit(3000)}}catch{}
 }
 function Get-CoordinatorMetadata {
@@ -179,7 +179,7 @@ function Get-CoordinatorMetadata {
             $start.StandardOutputEncoding=[Text.Encoding]::UTF8;$start.StandardErrorEncoding=[Text.Encoding]::UTF8
             $process=[Diagnostics.Process]::new();$process.StartInfo=$start
             if(-not $process.Start()){throw '无法启动视频解析器。'}
-            if(-not $script:processJob.Add($process)){Stop-CoordinatorProcess $process;throw '无法保护解析器进程，请稍后重试。'}
+            if($script:processJob -and -not $script:processJob.Add($process)){Stop-CoordinatorProcess $process;throw '无法保护解析器进程，请稍后重试。'}
             [void](Write-LingoJson -Path $script:extractorPid -Value @{pid=$process.Id;startedAtTicks=$process.StartTime.Ticks;processName=$process.ProcessName})
             $out=$process.StandardOutput.ReadToEndAsync();$err=$process.StandardError.ReadToEndAsync()
             while(-not $process.HasExited){Assert-LingoTransferAllowed -ControlPath $script:controlPath;if($script:entries.Count){Sync-CoordinatorChildren;Start-DiscoveredChildren;Update-CoordinatorAggregate};Start-Sleep -Milliseconds 100}
@@ -347,12 +347,12 @@ function Start-CoordinatorChild {
     }
     [void](Write-LingoJson -Path $childConfigPath -Value $childConfig -Depth 60)
     $start=[Diagnostics.ProcessStartInfo]::new()
-    $start.FileName=Join-Path $PSHOME 'powershell.exe'
+    $start.FileName=Get-LingoPowerShellPath
     $start.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+(Join-Path $PSScriptRoot 'resource-worker.ps1')+'" -ConfigPath "'+$childConfigPath+'"'
     $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.WorkingDirectory=$PSScriptRoot
     $process=[Diagnostics.Process]::new();$process.StartInfo=$start
     if(-not $process.Start()){throw '无法启动视频下载工作进程。'}
-    if(-not $script:processJob.Add($process)){Stop-CoordinatorProcess $process;$process.Dispose();throw '无法保护视频下载工作进程。'}
+    if($script:processJob -and -not $script:processJob.Add($process)){Stop-CoordinatorProcess $process;$process.Dispose();throw '无法保护视频下载工作进程。'}
     [void](Write-LingoJson -Path (Join-Path $directory 'worker.pid.json') -Value @{pid=$process.Id;startedAtTicks=$process.StartTime.Ticks;processName=$process.ProcessName})
     $script:active[$childPath]=@{process=$process;entry=$Entry;directory=$directory}
 }

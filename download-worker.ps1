@@ -37,7 +37,7 @@ $script:sourceErrors = 0
 $script:sourceErrorKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $script:currentOrdinal = 0
 $script:lastWrite = [DateTime]::MinValue
-$script:probePath = if ($config.ffprobePath) { [string]$config.ffprobePath } else { Join-Path ([string]$config.ffmpegDirectory) 'ffprobe.exe' }
+$script:probePath = if ($config.ffprobePath) { [string]$config.ffprobePath } else { Join-Path ([string]$config.ffmpegDirectory) $(if ($script:LingoWindows) { 'ffprobe.exe' } else { 'ffprobe' }) }
 $script:legacyPartialRoot = Join-Path ([string]$config.path) ".lingosave-partials\$($config.id)\legacy"
 [void][IO.Directory]::CreateDirectory($script:legacyPartialRoot)
 $extraPaths = @([string]$config.ffmpegDirectory)

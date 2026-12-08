@@ -41,9 +41,7 @@ function Stop-Extractor {
     param($Process)
     try {
         if (-not $Process.HasExited) {
-            $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
-            if ([System.IO.File]::Exists($taskkill)) { & $taskkill /PID $Process.Id /T /F *> $null }
-            else { $Process.Kill() }
+            Stop-LingoProcessTree -Process $process
             [void]$Process.WaitForExit(3000)
         }
     } catch { try { $Process.Kill() } catch { } }

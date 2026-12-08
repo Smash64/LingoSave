@@ -42,7 +42,7 @@
               </div>
               <p id="batch-input-error" class="field-error" role="alert" hidden></p>
               <p id="batch-start-error" class="field-error" role="alert" hidden></p>
-              <div class="batch-save-row"><label class="field"><span>保存目录</span><input id="batch-path" type="text" spellcheck="false" placeholder="选择文件夹，或输入 Windows 绝对路径" /></label><button id="batch-folder-button" class="button button-secondary" type="button">选择文件夹</button></div>
+              <div class="batch-save-row"><label class="field"><span>保存目录</span><input id="batch-path" type="text" spellcheck="false" placeholder="选择文件夹，或输入绝对路径" /></label><button id="batch-folder-button" class="button button-secondary" type="button">选择文件夹</button></div>
               <div id="recent-folders" class="recent-folders" hidden><div class="recent-folders-heading"><strong>最近使用</strong><button id="clear-recent-folders" type="button">清除记录</button></div><div id="recent-folder-list" class="recent-folder-list"></div></div>
               <div class="notice" id="batch-service-notice"><span class="notice-icon" aria-hidden="true">ⓘ</span><p id="batch-service-message" role="status">正在检查本机下载服务…</p></div>
               <details class="recent-links-disclosure"><summary>最近输入的链接 <span id="recent-link-count">0 / 10</span></summary><div class="history-inline-heading"><span>按单条链接去重保存，最多 10 条。</span><button class="history-button history-delete clear-recent-links" type="button">清空输入历史</button></div><div id="recent-link-list" class="history-link-list"></div></details>
@@ -132,7 +132,7 @@
           <section id="page-settings" class="page" aria-labelledby="settings-title" aria-hidden="true">
             <div class="page-heading"><div><p class="eyebrow">PREFERENCES</p><h1 id="settings-title">设置</h1><p>新任务默认使用上一次加入队列时的保存目录。</p></div></div>
             <section class="panel settings-panel"><div class="section-head"><div><h2>默认保存位置</h2><p>可手动指定下一次下载使用的目录。</p></div></div>
-              <div class="settings-path-row"><label class="field"><span>默认文件夹</span><input id="default-path-input" type="text" spellcheck="false" placeholder="选择文件夹，或输入 Windows 绝对路径" aria-describedby="settings-saved" /></label><button id="default-folder-button" class="button button-secondary" type="button">选择文件夹</button></div>
+              <div class="settings-path-row"><label class="field"><span>默认文件夹</span><input id="default-path-input" type="text" spellcheck="false" placeholder="选择文件夹，或输入绝对路径" aria-describedby="settings-saved" /></label><button id="default-folder-button" class="button button-secondary" type="button">选择文件夹</button></div>
               <div class="settings-actions"><button id="save-settings-button" class="button button-primary" type="button">保存默认目录</button><span id="settings-saved" class="saved-note" role="status"></span></div>
             </section>
             <section class="panel settings-panel" aria-labelledby="default-parts-title">

@@ -3,7 +3,52 @@
 # StoreRoot is the application data directory. Only the current Windows user can
 # decrypt the stored payload. Call Remove-LingoTemporaryCookieFile after yt-dlp.
 
-Add-Type -AssemblyName System.Security
+$script:LingoCookieWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+if ($script:LingoCookieWindows) { Add-Type -AssemblyName System.Security }
+
+function Convert-LingoProtectedCookie {
+    param([byte[]]$Data, [byte[]]$Context, [string]$Directory, [switch]$Decrypt)
+    if ($script:LingoCookieWindows) {
+        $scope = [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+        if ($Decrypt) { return ,([System.Security.Cryptography.ProtectedData]::Unprotect($Data, $Context, $scope)) }
+        return ,([System.Security.Cryptography.ProtectedData]::Protect($Data, $Context, $scope))
+    }
+
+    $keyPath = Join-Path $Directory 'cookie-key.bin'
+    if (-not [IO.File]::Exists($keyPath) -and -not $Decrypt) {
+        $newKey = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+        try {
+            $options = [IO.FileStreamOptions]::new()
+            $options.Mode = [IO.FileMode]::CreateNew
+            $options.Access = [IO.FileAccess]::Write
+            $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+            $file = [IO.FileStream]::new($keyPath, $options)
+            try { $file.Write($newKey, 0, $newKey.Length) } finally { $file.Dispose() }
+        } finally { [Array]::Clear($newKey, 0, $newKey.Length) }
+    }
+    if (([IO.File]::GetAttributes($keyPath) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Cookie 密钥路径无效。' }
+    Set-LingoPrivateFile -Path $keyPath
+    $key = [IO.File]::ReadAllBytes($keyPath)
+    $crypto = $null
+    try {
+        if ($key.Length -ne 32) { throw 'Cookie 密钥无效。' }
+        $crypto = [Security.Cryptography.AesGcm]::new($key, 16)
+        if ($Decrypt) {
+            if ($Data.Length -le 28) { throw '加密 Cookie 数据无效。' }
+            $plain = [byte[]]::new($Data.Length - 28)
+            $crypto.Decrypt([byte[]]$Data[0..11], [byte[]]$Data[28..($Data.Length - 1)], [byte[]]$Data[12..27], $plain, $Context)
+            return ,$plain
+        }
+        $nonce = [Security.Cryptography.RandomNumberGenerator]::GetBytes(12)
+        $tag = [byte[]]::new(16)
+        $cipher = [byte[]]::new($Data.Length)
+        $crypto.Encrypt($nonce, $Data, $cipher, $tag, $Context)
+        return ,([byte[]]($nonce + $tag + $cipher))
+    } finally {
+        if ($crypto) { $crypto.Dispose() }
+        [Array]::Clear($key, 0, $key.Length)
+    }
+}
 
 function Get-LingoCookiePaths {
     param([Parameter(Mandatory = $true)][ValidateScript({ [void](Get-LingoSiteDefinition -Id $_); $true })][string]$Site,
@@ -23,6 +68,10 @@ function Set-LingoPrivateDirectory {
     if (($directory.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw 'Credential directory cannot be a reparse point.'
     }
+    if (-not $script:LingoCookieWindows) {
+        [IO.File]::SetUnixFileMode($Path, ([IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::UserExecute))
+        return
+    }
     $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
     $acl = [System.Security.AccessControl.DirectorySecurity]::new()
     $acl.SetOwner($user)
@@ -38,6 +87,10 @@ function Set-LingoPrivateDirectory {
 
 function Set-LingoPrivateFile {
     param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not $script:LingoCookieWindows) {
+        [IO.File]::SetUnixFileMode($Path, ([IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite))
+        return
+    }
     $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
     $acl = [System.Security.AccessControl.FileSecurity]::new()
     $acl.SetOwner($user)
@@ -152,8 +205,7 @@ function Import-LingoCookieFile {
     $paths = Get-LingoCookiePaths -Site $Site -StoreRoot $StoreRoot
     Set-LingoPrivateDirectory -Path $paths.Root
     $entropy = [System.Text.Encoding]::UTF8.GetBytes("LingoSave:$Site")
-    $cipher = [System.Security.Cryptography.ProtectedData]::Protect(
-        $payload.Bytes, $entropy, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $cipher = Convert-LingoProtectedCookie -Data $payload.Bytes -Context $entropy -Directory $paths.Root
     $record = [ordered]@{
         site = $Site
         revision = [guid]::NewGuid().ToString('N')
@@ -195,10 +247,9 @@ function New-LingoTemporaryCookieFile {
     $entropy = [System.Text.Encoding]::UTF8.GetBytes("LingoSave:$Site")
     try {
         $cipher = [Convert]::FromBase64String([string]$record.protectedData)
-        $plain = [System.Security.Cryptography.ProtectedData]::Unprotect(
-            $cipher, $entropy, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $plain = Convert-LingoProtectedCookie -Data $cipher -Context $entropy -Directory $paths.Root -Decrypt
     } catch {
-        throw "Stored Cookie file for site $Site cannot be decrypted by this Windows user."
+        throw "Stored Cookie file for site $Site cannot be decrypted by this user."
     }
     $path = Join-Path $paths.Temp ("lingosave-cookie-$Site-$([guid]::NewGuid().ToString('N')).txt")
     $stream = $null

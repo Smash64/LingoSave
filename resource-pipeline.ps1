@@ -190,8 +190,8 @@ function Get-LingoRawMedia {
     $manifestPath=Join-Path $rawRoot 'resume.metadata.json'
     $manifest=Read-LingoJson -Path $manifestPath
     $directory=if($manifest -and $manifest.signature -ceq $signature -and $manifest.directory){[string]$manifest.directory}elseif($manifest -and $manifest.signature -cne $signature){Join-Path $rawRoot ('restart-'+$signature)}else{$rawRoot}
-    $fullRoot=[IO.Path]::GetFullPath($rawRoot).TrimEnd('\');$fullDirectory=[IO.Path]::GetFullPath($directory)
-    if($fullDirectory -ne $fullRoot -and -not $fullDirectory.StartsWith($fullRoot+'\',[StringComparison]::OrdinalIgnoreCase)){throw '原始流恢复目录无效。'}
+    $fullRoot=[IO.Path]::GetFullPath($rawRoot).TrimEnd($script:LingoSeparator);$fullDirectory=[IO.Path]::GetFullPath($directory)
+    if($fullDirectory -ne $fullRoot -and -not $fullDirectory.StartsWith($fullRoot+$script:LingoSeparator,$script:LingoPathComparison)){throw '原始流恢复目录无效。'}
     [void][IO.Directory]::CreateDirectory($directory)
     if($manifest -and $manifest.signature -cne $signature){Set-LingoObjectField $script:currentAsset 'recoveryMessage' '资源格式或已知内容信息发生变化，重新下载当前未完成资源；其他成品保留。'}
     $extension=[string]$Format.ext
@@ -457,10 +457,10 @@ function Clear-LingoCompletedRawCache {
     $itemDirectory=Join-Path $script:partialRoot ($config.id+'\'+(Get-LingoItemHash -Url $Url -MediaId $MediaId))
     $rawDirectory=Join-Path $itemDirectory 'raw'
     try{
-        $allowed=[IO.Path]::GetFullPath($script:partialRoot).TrimEnd('\')+'\'
+        $allowed=[IO.Path]::GetFullPath($script:partialRoot).TrimEnd($script:LingoSeparator)+$script:LingoSeparator
         $resolvedItem=[IO.Path]::GetFullPath($itemDirectory)
         $resolvedRaw=[IO.Path]::GetFullPath($rawDirectory)
-        if(-not $resolvedItem.StartsWith($allowed,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetDirectoryName($resolvedRaw) -ne $resolvedItem -or [IO.Path]::GetFileName($resolvedRaw) -ne 'raw'){throw '原始媒体缓存清理目录无效。'}
+        if(-not $resolvedItem.StartsWith($allowed,$script:LingoPathComparison) -or [IO.Path]::GetDirectoryName($resolvedRaw) -ne $resolvedItem -or [IO.Path]::GetFileName($resolvedRaw) -ne 'raw'){throw '原始媒体缓存清理目录无效。'}
         foreach($ancestor in @([IO.Path]::GetFullPath($script:partialRoot),[IO.Path]::GetDirectoryName($resolvedItem),$resolvedItem)){
             if([IO.Directory]::Exists($ancestor) -and (([IO.DirectoryInfo]::new($ancestor)).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw '原始媒体缓存父目录包含链接，保留缓存。'}
         }

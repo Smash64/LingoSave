@@ -1,0 +1,15 @@
+LingoSave for macOS（预览版）
+
+适用目标：Apple 芯片 Mac，macOS 27 Golden Gate。
+应用通过本机服务和默认浏览器打开 LingoSave 界面。
+
+首次安装
+1. 安装 Homebrew（如果已有可跳过），官网 https://brew.sh/
+2. 在终端安装运行依赖
+   brew install --cask powershell
+   brew install yt-dlp ffmpeg deno
+3. 解压，将 LingoSave.app 拖到“应用程序”，然后打开。
+
+默认保存到“下载”目录中的 LingoSave 文件夹，可在界面改选。关闭浏览器不会结束下载；任务完成后可双击“退出 LingoSave.command”。
+
+这个预览包尚未在 macOS 真机上完成验收，也未经过 Apple Developer ID 签名和公证。Windows 原生托盘菜单尚未移植为 macOS 菜单栏。

@@ -72,7 +72,7 @@ namespace LingoSaveDesktop
         private readonly string root;
         private readonly string browserProfile;
         private readonly NotifyIcon tray;
-        private readonly ContextMenuStrip trayMenu;
+        private readonly RoundedTrayMenu trayMenu;
         private readonly DesktopBranding branding;
         private readonly Icon trayIcon;
         private readonly System.Windows.Forms.Timer activationTimer;
@@ -139,18 +139,17 @@ namespace LingoSaveDesktop
             branding = new DesktopBranding(root);
             trayIcon = branding.CreateTrayIcon();
 
-            trayMenu = new ContextMenuStrip();
-            UpdateTrayMenu();
-            trayMenu.Opening += delegate
-            {
-                int trayVersion = Volatile.Read(ref traySnapshotVersion);
-                if (trayAppliedVersion != trayVersion) UpdateTrayMenu();
-                RefreshTrayTasks();
-            };
+            trayMenu = new RoundedTrayMenu();
+            PrepareTrayMenu(Screen.PrimaryScreen.Bounds.Location);
+            trayMenu.Opening += delegate { RefreshTrayTasks(); };
             tray = new NotifyIcon();
             tray.Icon = trayIcon;
             tray.Text = "LingoSave 语影";
             tray.ContextMenuStrip = trayMenu;
+            tray.MouseDown += delegate(object sender, MouseEventArgs args)
+            {
+                if (args.Button == MouseButtons.Right) PrepareTrayMenu(Cursor.Position);
+            };
             tray.MouseClick += delegate(object sender, MouseEventArgs args)
             {
                 if (args.Button == MouseButtons.Left) OpenWindow();
@@ -215,6 +214,12 @@ namespace LingoSaveDesktop
                 branding.Dispose();
                 throw;
             }
+        }
+
+        private void PrepareTrayMenu(Point anchor)
+        {
+            if (trayAppliedVersion != Volatile.Read(ref traySnapshotVersion)) UpdateTrayMenu();
+            trayMenu.PrepareForTray(anchor);
         }
 
         private void UpdateTrayMenu()

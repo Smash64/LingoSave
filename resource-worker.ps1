@@ -552,8 +552,8 @@ function Download-Asset {
         Save-ResourceStatus -Force
     }
     $resolvedAsset = [IO.Path]::GetFullPath($assetDirectory)
-    $resolvedRoot = [IO.Path]::GetFullPath($assetRoot).TrimEnd('\')
-    if ($resolvedAsset -ne $resolvedRoot -and -not $resolvedAsset.StartsWith($resolvedRoot+'\',[StringComparison]::OrdinalIgnoreCase)) { throw '下载恢复目录无效。' }
+    $resolvedRoot = [IO.Path]::GetFullPath($assetRoot).TrimEnd($script:LingoSeparator)
+    if ($resolvedAsset -ne $resolvedRoot -and -not $resolvedAsset.StartsWith($resolvedRoot+$script:LingoSeparator,$script:LingoPathComparison)) { throw '下载恢复目录无效。' }
     [void][System.IO.Directory]::CreateDirectory($assetDirectory)
     [void](Write-LingoJson -Path $manifestPath -Value @{ signature = $signature; descriptor = $descriptor; directory = $assetDirectory } -Depth 15)
     $itemDirectory=Join-Path $script:partialRoot "$($config.id)\$itemHash"

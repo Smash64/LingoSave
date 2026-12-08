@@ -13,13 +13,13 @@ $script:Root = $PSScriptRoot
 . (Join-Path $script:Root 'archive-store.ps1')
 . (Join-Path $script:Root 'transfer-slots.ps1')
 . (Join-Path $script:Root 'subscription-store.ps1')
-$script:DataRoot = if ($env:LINGOSAVE_DATA_DIR) { [System.IO.Path]::GetFullPath([string]$env:LINGOSAVE_DATA_DIR) } else { Join-Path $env:LOCALAPPDATA 'LingoSave' }
+$script:DataRoot = if ($env:LINGOSAVE_DATA_DIR) { [System.IO.Path]::GetFullPath([string]$env:LINGOSAVE_DATA_DIR) } elseif ($script:LingoWindows) { Join-Path $env:LOCALAPPDATA 'LingoSave' } else { Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Library/Application Support/LingoSave' }
 $mutexHash = [System.Security.Cryptography.SHA256]::Create()
 try {
     $hashBytes = $mutexHash.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($script:DataRoot.ToLowerInvariant()))
     $mutexSuffix = ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').Substring(0, 24)
 } finally { $mutexHash.Dispose() }
-$script:InstanceMutex = [System.Threading.Mutex]::new($false, "Local\LingoSave-$mutexSuffix")
+$script:InstanceMutex = (New-LingoLocalMutex "LingoSave-$mutexSuffix")
 $script:OwnInstanceMutex = $false
 try { $script:OwnInstanceMutex = $script:InstanceMutex.WaitOne(0) }
 catch [System.Threading.AbandonedMutexException] { $script:OwnInstanceMutex = $true }
@@ -67,6 +67,13 @@ $script:CurrentInspectionProcess = $null
 $script:CurrentInspectionId = $null
 $script:CurrentInspectionStarted = [DateTime]::MinValue
 
+function Test-LingoAbsolutePath {
+    param($Path)
+    if ($Path -isnot [string]) { return $false }
+    if ($script:LingoWindows) { return $Path -match '^[A-Za-z]:[\\/]' }
+    return $Path.StartsWith('/', [StringComparison]::Ordinal)
+}
+
 function Get-DefaultDownloadPath {
     $downloads = $null
     try {
@@ -94,8 +101,8 @@ $script:DefaultDownloadPath = Get-DefaultDownloadPath
 if ([System.IO.File]::Exists($script:SettingsPath)) {
     try {
         $savedSettings = Read-LingoJson -Path $script:SettingsPath
-        if ($savedSettings.maxConcurrentDownloads -is [int] -and $savedSettings.maxConcurrentDownloads -ge 1 -and $savedSettings.maxConcurrentDownloads -le 5) { $script:MaxConcurrentDownloads = [int]$savedSettings.maxConcurrentDownloads }
-        if ($savedSettings.defaultDownloadPath -is [string] -and $savedSettings.defaultDownloadPath -match '^[A-Za-z]:[\\/]') {
+        if (($savedSettings.maxConcurrentDownloads -is [int] -or $savedSettings.maxConcurrentDownloads -is [long]) -and $savedSettings.maxConcurrentDownloads -ge 1 -and $savedSettings.maxConcurrentDownloads -le 5) { $script:MaxConcurrentDownloads = [int]$savedSettings.maxConcurrentDownloads }
+        if (Test-LingoAbsolutePath $savedSettings.defaultDownloadPath) {
             $script:DefaultDownloadPath = [string]$savedSettings.defaultDownloadPath
         }
         if ($savedSettings.defaultDownloadParts) { $script:DefaultDownloadParts = Read-DefaultDownloadParts $savedSettings.defaultDownloadParts }
@@ -123,25 +130,32 @@ function Test-LauncherAlive {
     } catch { return $false }
 }
 
-$script:YtDlp = Find-Executable -Candidates @($env:LINGOSAVE_YTDLP_PATH, (Join-Path $script:Root 'tools\yt-dlp.exe')) -CommandName 'yt-dlp.exe'
-$ffmpegDirectoryOverride = if ($env:LINGOSAVE_FFMPEG_DIR) { [string]$env:LINGOSAVE_FFMPEG_DIR } else { $null }
-$ffmpegCandidates = @((Join-Path $script:Root 'tools\ffmpeg\bin\ffmpeg.exe'))
-if ($ffmpegDirectoryOverride) { $ffmpegCandidates += (Join-Path $ffmpegDirectoryOverride 'ffmpeg.exe') }
-$script:Ffmpeg = Find-Executable -Candidates $ffmpegCandidates -CommandName 'ffmpeg.exe'
-if (-not $script:Ffmpeg) { $script:Ffmpeg = Find-Executable -Candidates @('E:\ffmpeg\bin\ffmpeg.exe') -CommandName '__lingosave_no_command__' }
-$ffprobeCandidates = @()
-if ($script:Ffmpeg) { $ffprobeCandidates += (Join-Path (Split-Path -Parent $script:Ffmpeg) 'ffprobe.exe') }
-$ffprobeCandidates += (Join-Path $script:Root 'tools\ffmpeg\bin\ffprobe.exe')
-if ($ffmpegDirectoryOverride) { $ffprobeCandidates += (Join-Path $ffmpegDirectoryOverride 'ffprobe.exe') }
-$script:Ffprobe = Find-Executable -Candidates $ffprobeCandidates -CommandName 'ffprobe.exe'
-if (-not $script:Ffprobe) { $script:Ffprobe = Find-Executable -Candidates @('E:\ffmpeg\bin\ffprobe.exe') -CommandName '__lingosave_no_command__' }
-$script:Deno = Find-Executable -Candidates @((Join-Path $script:Root 'tools\deno\deno.exe')) -CommandName 'deno.exe'
+if ($script:LingoWindows) {
+    $script:YtDlp = Find-Executable -Candidates @($env:LINGOSAVE_YTDLP_PATH, (Join-Path $script:Root 'tools\yt-dlp.exe')) -CommandName 'yt-dlp.exe'
+    $ffmpegDirectoryOverride = if ($env:LINGOSAVE_FFMPEG_DIR) { [string]$env:LINGOSAVE_FFMPEG_DIR } else { $null }
+    $ffmpegCandidates = @((Join-Path $script:Root 'tools\ffmpeg\bin\ffmpeg.exe'))
+    if ($ffmpegDirectoryOverride) { $ffmpegCandidates += (Join-Path $ffmpegDirectoryOverride 'ffmpeg.exe') }
+    $script:Ffmpeg = Find-Executable -Candidates $ffmpegCandidates -CommandName 'ffmpeg.exe'
+    if (-not $script:Ffmpeg) { $script:Ffmpeg = Find-Executable -Candidates @('E:\ffmpeg\bin\ffmpeg.exe') -CommandName '__lingosave_no_command__' }
+    $ffprobeCandidates = @()
+    if ($script:Ffmpeg) { $ffprobeCandidates += (Join-Path (Split-Path -Parent $script:Ffmpeg) 'ffprobe.exe') }
+    $ffprobeCandidates += (Join-Path $script:Root 'tools\ffmpeg\bin\ffprobe.exe')
+    if ($ffmpegDirectoryOverride) { $ffprobeCandidates += (Join-Path $ffmpegDirectoryOverride 'ffprobe.exe') }
+    $script:Ffprobe = Find-Executable -Candidates $ffprobeCandidates -CommandName 'ffprobe.exe'
+    if (-not $script:Ffprobe) { $script:Ffprobe = Find-Executable -Candidates @('E:\ffmpeg\bin\ffprobe.exe') -CommandName '__lingosave_no_command__' }
+    $script:Deno = Find-Executable -Candidates @((Join-Path $script:Root 'tools\deno\deno.exe')) -CommandName 'deno.exe'
+} else {
+    $script:YtDlp = Find-Executable -Candidates @($env:LINGOSAVE_YTDLP_PATH) -CommandName 'yt-dlp'
+    $script:Ffmpeg = Find-Executable -CommandName 'ffmpeg'
+    $script:Ffprobe = Find-Executable -CommandName 'ffprobe'
+    $script:Deno = Find-Executable -CommandName 'deno'
+}
 $script:YtVersion = $null
 if ($script:YtDlp) {
     try { $script:YtVersion = (& $script:YtDlp --version | Select-Object -First 1).Trim() } catch { }
 }
 $script:Ready = [bool]($script:YtDlp -and $script:Ffmpeg -and $script:Ffprobe)
-$script:HealthError = if (-not $script:YtDlp) { '缺少 tools\yt-dlp.exe。' } elseif (-not $script:Ffmpeg -or -not $script:Ffprobe) { '缺少 FFmpeg 或 ffprobe。' } else { $null }
+$script:HealthError = if (-not $script:YtDlp) { '缺少 yt-dlp。' } elseif (-not $script:Ffmpeg -or -not $script:Ffprobe) { '缺少 FFmpeg 或 ffprobe。' } else { $null }
 
 function Send-Json {
     param($Context, $Value, [int]$Code = 200)
@@ -326,7 +340,7 @@ function Validate-SourceSelections {
 
 function Validate-Path {
     param($Raw)
-    if ($Raw -isnot [string] -or $Raw.Length -gt 1024 -or $Raw -notmatch '^[A-Za-z]:[\\/]') { throw '请输入本机磁盘上的绝对保存路径，例如 C:\Users\Public\Videos\LingoSave。' }
+    if (-not (Test-LingoAbsolutePath $Raw) -or $Raw.Length -gt 1024) { throw '请输入本机磁盘上的绝对保存路径。' }
     try {
         $full = [System.IO.Path]::GetFullPath($Raw)
         $drive = [System.IO.Path]::GetPathRoot($full)
@@ -339,10 +353,23 @@ function Validate-Path {
     } catch { throw "保存目录不可用：$($_.Exception.Message)" }
 }
 
+function Select-LingoMacPath {
+    param([switch]$Folder)
+    $kind = if ($Folder) { 'folder' } else { 'file' }
+    $result = & /usr/bin/osascript -e 'try' -e ('return POSIX path of (choose {0} with prompt "LingoSave")' -f $kind) -e 'on error number -128' -e 'return ""' -e 'end try'
+    if ($LASTEXITCODE -ne 0) { throw '无法打开 macOS 文件选择窗口。' }
+    if ($result) { return [string]$result }
+    return $null
+}
+
 function Select-Folder {
     param($CurrentPath)
     if ($null -ne $CurrentPath -and $CurrentPath -isnot [string]) { throw '当前目录必须是字符串或 null。' }
     if ($CurrentPath -and $CurrentPath.Length -gt 1024) { throw '当前目录路径过长。' }
+    if (-not $script:LingoWindows) {
+        $selection = Select-LingoMacPath -Folder
+        return @{ cancelled = -not $selection; path = $selection }
+    }
     if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.ApartmentState]::STA) {
         throw '文件夹选择窗口需要 STA 线程，请通过 run.ps1 启动本机服务。'
     }
@@ -364,6 +391,7 @@ function Select-Folder {
 
 function Select-CookieFile {
     param([string]$Site)
+    if (-not $script:LingoWindows) { return (Select-LingoMacPath) }
     if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.ApartmentState]::STA) {
         throw '文件选择窗口需要 STA 线程，请通过 run.ps1 启动本机服务。'
     }
@@ -431,9 +459,7 @@ function Stop-CurrentPreview {
     $id = $script:CurrentPreviewId
     try {
         if (-not $process.HasExited) {
-            $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
-            if ([System.IO.File]::Exists($taskkill)) { & $taskkill /PID $process.Id /T /F *> $null }
-            else { $process.Kill() }
+            Stop-LingoProcessTree -Process $process
             [void]$process.WaitForExit(3000)
         }
     } catch { try { $process.Kill() } catch { } }
@@ -475,7 +501,7 @@ function Start-NextPreview {
             $workerPath = Join-Path $script:Root 'preview-worker.ps1'
             if (-not [System.IO.File]::Exists($workerPath)) { throw '预览组件不存在。' }
             $start = [System.Diagnostics.ProcessStartInfo]::new()
-            $start.FileName = Join-Path $PSHOME 'powershell.exe'
+            $start.FileName = Get-LingoPowerShellPath
             $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $workerPath + '" -ConfigPath "' + $configPath + '"'
             $start.WorkingDirectory = $script:Root
             $start.UseShellExecute = $false
@@ -514,9 +540,7 @@ function Stop-CurrentInspection {
     $id = $script:CurrentInspectionId
     try {
         if (-not $process.HasExited) {
-            $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
-            if ([System.IO.File]::Exists($taskkill)) { & $taskkill /PID $process.Id /T /F *> $null }
-            else { $process.Kill() }
+            Stop-LingoProcessTree -Process $process
             [void]$process.WaitForExit(3000)
         }
     } catch { try { $process.Kill() } catch { } }
@@ -558,7 +582,7 @@ function Start-NextInspection {
             $workerPath = Join-Path $script:Root 'inspection-worker.ps1'
             if (-not [System.IO.File]::Exists($workerPath)) { throw '资源解析组件不存在。' }
             $start = [System.Diagnostics.ProcessStartInfo]::new()
-            $start.FileName = Join-Path $PSHOME 'powershell.exe'
+            $start.FileName = Get-LingoPowerShellPath
             $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $workerPath + '" -ConfigPath "' + $configPath + '"'
             $start.WorkingDirectory = $script:Root
             $start.UseShellExecute = $false
@@ -620,7 +644,7 @@ function Sync-JobArchive {
     if (-not $Job -or $Job.status -notin @('completed','partial','failed','cancelled')) { return }
     try {
         $config = Read-Status (Join-Path $script:JobsRoot "$($Job.id).config.json")
-        $plan = Read-Status (Join-Path $script:JobsRoot "$($Job.id).children\entries.json")
+        $plan = Read-Status (Join-Path $script:JobsRoot "$($Job.id).children/entries.json")
         Save-LingoDownloadArchive -ArchiveRoot $script:DownloadArchiveRoot -Job $Job -Config $config -Plan $plan
     } catch {
         if ($ThrowOnError) { throw }
@@ -700,6 +724,12 @@ function Get-RevealTarget {
 
 function Open-RevealTarget {
     param($Target)
+    if (-not $script:LingoWindows) {
+        if ($Target.file) { & /usr/bin/open -R ([string]$Target.file) }
+        else { & /usr/bin/open ([string]$Target.directory) }
+        if ($LASTEXITCODE -ne 0) { throw '无法在 Finder 中显示文件。' }
+        return
+    }
     if (-not ('LingoSaveFileLocation' -as [type])) {
         Add-Type -Path (Join-Path $script:Root 'desktop\FileLocation.cs') -ErrorAction Stop
     }
@@ -714,9 +744,7 @@ function Stop-RecordedProcess {
         $record = Read-Status $Path
         $process = Get-Process -Id ([int]$record.pid) -ErrorAction SilentlyContinue
         if ($process -and $process.ProcessName -eq [string]$record.processName -and $process.StartTime.Ticks -eq [long]$record.startedAtTicks) {
-            $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
-            if ([IO.File]::Exists($taskkill)) { & $taskkill /PID $process.Id /T /F *> $null }
-            else { Stop-Process -Id $process.Id -Force -ErrorAction Stop }
+            Stop-LingoProcessTree -Process $process
         }
     } catch { }
     try { [System.IO.File]::Delete($Path) } catch { }
@@ -726,8 +754,8 @@ function Stop-JobChildren {
     param([string]$Id)
     if ($Id -notmatch '^[0-9a-f]{32}$') { return }
     $root = [IO.Path]::GetFullPath((Join-Path $script:JobsRoot "$Id.children"))
-    $expectedParent = [IO.Path]::GetFullPath($script:JobsRoot).TrimEnd('\') + '\'
-    if (-not $root.StartsWith($expectedParent, [StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($root) -cne "$Id.children") { throw '子任务元数据路径无效。' }
+    $expectedParent = [IO.Path]::GetFullPath($script:JobsRoot).TrimEnd($script:LingoSeparator) + $script:LingoSeparator
+    if (-not $root.StartsWith($expectedParent, $script:LingoPathComparison) -or [IO.Path]::GetFileName($root) -cne "$Id.children") { throw '子任务元数据路径无效。' }
     if (-not [IO.Directory]::Exists($root)) { return }
     foreach ($file in Get-ChildItem -LiteralPath $root -Filter '*.pid.json' -File -Recurse) { Stop-RecordedProcess -Path $file.FullName }
     foreach ($file in Get-ChildItem -LiteralPath $root -Filter '*.cookie-temp.json' -File -Recurse) {
@@ -740,8 +768,8 @@ function Merge-SavedJobChildren {
     param($Job)
     if (-not $Job -or [string]$Job.id -notmatch '^[0-9a-f]{32}$') { return $Job }
     $root = [IO.Path]::GetFullPath((Join-Path $script:JobsRoot "$($Job.id).children"))
-    $expectedParent = [IO.Path]::GetFullPath($script:JobsRoot).TrimEnd('\') + '\'
-    if (-not $root.StartsWith($expectedParent, [StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($root) -cne "$($Job.id).children") { throw '子任务状态路径无效。' }
+    $expectedParent = [IO.Path]::GetFullPath($script:JobsRoot).TrimEnd($script:LingoSeparator) + $script:LingoSeparator
+    if (-not $root.StartsWith($expectedParent, $script:LingoPathComparison) -or [IO.Path]::GetFileName($root) -cne "$($Job.id).children") { throw '子任务状态路径无效。' }
     if (-not [IO.Directory]::Exists($root)) { return $Job }
     $items = [Collections.ArrayList]@($Job.items)
     $indicesByUrl = [Collections.Generic.Dictionary[string,Collections.Generic.List[int]]]::new([StringComparer]::Ordinal)
@@ -812,9 +840,7 @@ function Stop-CurrentWorker {
         $process = $script:ActiveWorkers[$workerId]
         try {
             if (-not $process.HasExited) {
-                $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
-                if ([System.IO.File]::Exists($taskkill)) { & $taskkill /PID $process.Id /T /F *> $null }
-                else { $process.Kill() }
+                Stop-LingoProcessTree -Process $process
                 [void]$process.WaitForExit(3000)
             }
         } catch { }
@@ -921,7 +947,7 @@ function Start-NextJob {
             $config = Read-Status $configPath
             [void](Validate-Path $config.path)
             $workerPath = Join-Path $script:Root $(if ($config.parts) { 'resource-coordinator.ps1' } else { 'download-worker.ps1' })
-            $powershellPath = Join-Path $PSHOME 'powershell.exe'
+            $powershellPath = Get-LingoPowerShellPath
             $start = [System.Diagnostics.ProcessStartInfo]::new()
             $start.FileName = $powershellPath
             $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $workerPath + '" -ConfigPath "' + $configPath + '"'
@@ -1088,18 +1114,18 @@ function Remove-JobRecord {
     }
     Remove-CompletedJobPartials $job
     # Only files with this exact validated job ID in the metadata directory are removed.
-    $metadataRoot = [IO.Path]::GetFullPath($script:JobsRoot).TrimEnd('\') + '\'
+    $metadataRoot = [IO.Path]::GetFullPath($script:JobsRoot).TrimEnd($script:LingoSeparator) + $script:LingoSeparator
     $files = @(Get-ChildItem -LiteralPath $script:JobsRoot -Filter "$Id.*" -File)
     foreach ($file in $files) {
         $full = [IO.Path]::GetFullPath($file.FullName)
-        if (-not $full.StartsWith($metadataRoot, [StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($full) -notlike "$Id.*") { throw '任务元数据路径无效。' }
+        if (-not $full.StartsWith($metadataRoot, $script:LingoPathComparison) -or [IO.Path]::GetFileName($full) -notlike "$Id.*") { throw '任务元数据路径无效。' }
     }
     # Hide the record first; an old queue entry is skipped because its status no longer exists.
     [IO.File]::Delete($statusPath)
     foreach ($file in $files | Where-Object { $_.FullName -ine $statusPath }) { [IO.File]::Delete($file.FullName) }
     $childrenRoot = [IO.Path]::GetFullPath((Join-Path $script:JobsRoot "$Id.children"))
     if ([IO.Directory]::Exists($childrenRoot)) {
-        if (-not $childrenRoot.StartsWith($metadataRoot, [StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($childrenRoot) -cne "$Id.children") { throw '子任务元数据清理路径无效。' }
+        if (-not $childrenRoot.StartsWith($metadataRoot, $script:LingoPathComparison) -or [IO.Path]::GetFileName($childrenRoot) -cne "$Id.children") { throw '子任务元数据清理路径无效。' }
         Stop-JobChildren -Id $Id
         Remove-Item -LiteralPath $childrenRoot -Recurse -Force
     }
@@ -1263,7 +1289,7 @@ function Handle-Request {
             $directory = $script:DefaultDownloadPath
             $limit = $script:MaxConcurrentDownloads
             if ($body.PSObject.Properties['maxConcurrentDownloads']) {
-                if ($body.maxConcurrentDownloads -isnot [int] -or $body.maxConcurrentDownloads -lt 1 -or $body.maxConcurrentDownloads -gt 5) { throw '并行下载数量必须是 1 至 5 的整数。' }
+                if (($body.maxConcurrentDownloads -isnot [int] -and $body.maxConcurrentDownloads -isnot [long]) -or $body.maxConcurrentDownloads -lt 1 -or $body.maxConcurrentDownloads -gt 5) { throw '并行下载数量必须是 1 至 5 的整数。' }
                 $limit = [int]$body.maxConcurrentDownloads
             }
             if ($body.PSObject.Properties['defaultDownloadPath']) { $directory = Validate-Path $body.defaultDownloadPath }
@@ -1481,7 +1507,7 @@ function Handle-Request {
                 Save-StatusFromServer -Path $configPath -Value $snapshot.config
                 Save-StatusFromServer -Path $statusPath -Value $snapshot.job
                 if ($snapshot.plan) {
-                    Save-StatusFromServer -Path (Join-Path $script:JobsRoot "$id.children\entries.json") -Value $snapshot.plan
+                    Save-StatusFromServer -Path (Join-Path $script:JobsRoot "$id.children/entries.json") -Value $snapshot.plan
                 }
             }
             $job = Queue-JobAgain -Id $id -RepairTargets $targets

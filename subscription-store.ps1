@@ -84,9 +84,7 @@ function Stop-LingoSubscriptionCheck {
     $process = $check.process
     try {
         if (-not $process.HasExited) {
-            $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
-            if ([IO.File]::Exists($taskkill)) { & $taskkill /PID $process.Id /T /F *> $null }
-            else { $process.Kill() }
+            Stop-LingoProcessTree -Process $process
             [void]$process.WaitForExit(3000)
         }
     } catch { }
@@ -114,7 +112,7 @@ function Start-LingoSubscriptionCheck {
     try {
         [void](Write-LingoJson -Path $configPath -Value $config)
         $start = [Diagnostics.ProcessStartInfo]::new()
-        $start.FileName = Join-Path $PSHOME 'powershell.exe'
+        $start.FileName = Get-LingoPowerShellPath
         $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $workerPath + '" -ConfigPath "' + $configPath + '"'
         $start.WorkingDirectory = $script:Root
         $start.UseShellExecute = $false

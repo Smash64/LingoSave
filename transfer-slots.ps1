@@ -6,9 +6,9 @@ function Get-LingoTransferPolicy {
     $saved = Read-LingoJson -Path (Join-Path $StoreRoot 'transfer-policy.json')
     $download = 3; $processing = 2; $metadata = 2
     if ($saved) {
-        if ($saved.downloadLimit -is [int] -and $saved.downloadLimit -ge 1) { $download = [math]::Min(4, [int]$saved.downloadLimit) }
-        if ($saved.processingLimit -is [int] -and $saved.processingLimit -ge 1) { $processing = [math]::Min(2, [int]$saved.processingLimit) }
-        if ($saved.metadataLimit -is [int] -and $saved.metadataLimit -ge 1) { $metadata = [math]::Min(2, [int]$saved.metadataLimit) }
+        if (($saved.downloadLimit -is [int] -or $saved.downloadLimit -is [long]) -and $saved.downloadLimit -ge 1) { $download = [math]::Min(4, [int]$saved.downloadLimit) }
+        if (($saved.processingLimit -is [int] -or $saved.processingLimit -is [long]) -and $saved.processingLimit -ge 1) { $processing = [math]::Min(2, [int]$saved.processingLimit) }
+        if (($saved.metadataLimit -is [int] -or $saved.metadataLimit -is [long]) -and $saved.metadataLimit -ge 1) { $metadata = [math]::Min(2, [int]$saved.metadataLimit) }
     }
     return @{ downloadLimit=$download; processingLimit=$processing; metadataLimit=$metadata; fragmentConcurrency=4; maxFragmentConnections=16 }
 }
@@ -22,11 +22,11 @@ function Set-LingoTransferPolicy {
 
 function New-LingoSlotMutex {
     param([string]$StoreRoot)
-    $normalized = [IO.Path]::GetFullPath($StoreRoot).TrimEnd('\').ToUpperInvariant()
+    $normalized = [IO.Path]::GetFullPath($StoreRoot).TrimEnd($script:LingoSeparator).ToUpperInvariant()
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $key = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($normalized)))).Replace('-','').Substring(0,24) }
     finally { $sha.Dispose() }
-    return [Threading.Mutex]::new($false, "Local\LingoSaveTransfers-$key")
+    return (New-LingoLocalMutex "LingoSaveTransfers-$key")
 }
 
 function Test-LingoSlotOwner {
@@ -103,7 +103,7 @@ function Enter-LingoTransferSlot {
 function Exit-LingoTransferSlot {
     param($Lease)
     if (-not $Lease) { return }
-    $slotRoot = [IO.Path]::GetFullPath((Join-Path ([string]$Lease.StoreRoot) 'transfer-slots')).TrimEnd('\')
+    $slotRoot = [IO.Path]::GetFullPath((Join-Path ([string]$Lease.StoreRoot) 'transfer-slots')).TrimEnd($script:LingoSeparator)
     $leasePath = [IO.Path]::GetFullPath([string]$Lease.Path)
     if ([IO.Path]::GetDirectoryName($leasePath) -ne $slotRoot -or [IO.Path]::GetFileName($leasePath) -notmatch '^(download|processing|metadata)-[0-3]\.json$') { throw '下载资源预算释放路径无效。' }
     $mutex = New-LingoSlotMutex ([string]$Lease.StoreRoot)

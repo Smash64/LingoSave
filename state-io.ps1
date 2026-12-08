@@ -1,4 +1,19 @@
-﻿# Shared, atomic JSON persistence. Readers permit replacement while a snapshot is open.
+﻿$script:LingoWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+$script:LingoSeparator = [IO.Path]::DirectorySeparatorChar
+$script:LingoPathComparison = if ($script:LingoWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+
+function Get-LingoPowerShellPath {
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { return (Join-Path $PSHOME 'powershell.exe') }
+    return (Join-Path $PSHOME $(if ($script:LingoWindows) { 'pwsh.exe' } else { 'pwsh' }))
+}
+
+function New-LingoLocalMutex {
+    param([string]$Name)
+    if ($script:LingoWindows) { $Name = 'Local\' + $Name }
+    return [Threading.Mutex]::new($false, $Name)
+}
+
+# Shared, atomic JSON persistence. Readers permit replacement while a snapshot is open.
 function Write-LingoIoDiagnostic {
     param([string]$Path, [string]$Operation, [string]$Message)
     try {
@@ -17,7 +32,9 @@ function Read-LingoJson {
             $stream = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
             $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8, $true)
             $json = $reader.ReadToEnd()
-            $value = ConvertFrom-Json -InputObject $json -ErrorAction Stop
+            $jsonOptions = @{}
+            if ($PSVersionTable.PSVersion -ge [version]'7.5') { $jsonOptions.DateKind = 'String' }
+            $value = ConvertFrom-Json -InputObject $json -ErrorAction Stop @jsonOptions
             return $value
         } catch {
             $lastError = $_
@@ -46,7 +63,7 @@ function Write-LingoJson {
     $temp = Join-Path ([System.IO.Path]::GetDirectoryName($fullPath)) ('.ls-' + [guid]::NewGuid().ToString('N').Substring(0, 12) + '.tmp')
     try {
         $json = ConvertTo-Json -InputObject $Value -Depth $Depth -Compress -ErrorAction Stop
-        $mutex = [System.Threading.Mutex]::new($false, "Local\LingoSaveState-$key")
+        $mutex = (New-LingoLocalMutex "LingoSaveState-$key")
         try { $locked = $mutex.WaitOne(5000) } catch {
             if ($_.Exception.GetBaseException().GetType() -eq [System.Threading.AbandonedMutexException]) { $locked = $true } else { throw }
         }
@@ -117,7 +134,8 @@ function Stop-LingoProcessTree {
     if ($ProcessJob) { try { $ProcessJob.Terminate() } catch { } }
     try {
         if (-not $Process.HasExited) {
-            if (-not $ProcessJob) {
+            if (-not $script:LingoWindows) { $Process.Kill($true) }
+            elseif (-not $ProcessJob) {
                 $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
                 if ([System.IO.File]::Exists($taskkill)) { & $taskkill /PID $Process.Id /T /F *> $null }
                 else { $Process.Kill() }

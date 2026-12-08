@@ -887,7 +887,7 @@ function buildDownloadOptions() {
   const parts = selectedParts();
   if (!Object.values(parts).some(Boolean)) throw new Error('请至少选择视频、独立音轨或外部字幕中的一项。');
   const path = $('#batch-path').value.trim();
-  if (!isAbsolutePath(path)) throw new Error('请输入 Windows 绝对路径，或点击“选择文件夹”。');
+  if (!isAbsolutePath(path)) throw new Error('请输入绝对路径，或点击“选择文件夹”。');
   const subtitleLanguages = $$('#batch-subtitle-languages input:checked').map((input) => input.value);
   const audioLanguages = $$('#batch-audio-box input[type="checkbox"]:checked').map((input) => input.value);
   const audioOutputFormats = $$('#batch-audio-formats input:checked').map((input) => input.value);

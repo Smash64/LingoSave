@@ -51,7 +51,7 @@ function setPage(page) {
   if (leavingSettings) return window.lingoSaveDefaultParts?.();
 }
 
-function isAbsolutePath(path) { return /^[A-Za-z]:[\\/]/.test(path); }
+function isAbsolutePath(path) { return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('/'); }
 
 $$('[data-page]').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.page)));
 $('#default-path-input').value = savedDefaultPath;
@@ -64,7 +64,7 @@ $('#save-settings-button').addEventListener('click', async () => {
   const path = $('#default-path-input').value.trim();
   const result = $('#settings-saved');
   if (!isAbsolutePath(path)) {
-    result.textContent = '请输入 Windows 绝对路径，或点击“选择文件夹”。';
+    result.textContent = '请输入绝对路径，或点击“选择文件夹”。';
     result.classList.add('is-error');
     return;
   }

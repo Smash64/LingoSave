@@ -36,7 +36,7 @@ try {
     $oldPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
-        $resultText = & (Join-Path $PSHOME 'powershell.exe') @arguments 2> $errorPath | Out-String
+        $resultText = & (Get-LingoPowerShellPath) @arguments 2> $errorPath | Out-String
         $code = $LASTEXITCODE
     } finally { $ErrorActionPreference = $oldPreference }
     if ($code -ne 0 -or -not $resultText.Trim()) {
