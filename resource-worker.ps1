@@ -352,6 +352,7 @@ function Get-BaseArguments {
     param([string]$CookieFile)
     $arguments = [System.Collections.Generic.List[string]]::new()
     foreach ($arg in @('--no-config', '--no-colors', '--newline', '--windows-filenames', '--socket-timeout', '15', '--retries', '3', '--extractor-retries', '3', '--fragment-retries', '3', '--retry-sleep', 'http:exp=1:8', '--retry-sleep', 'fragment:exp=1:8', '--ffmpeg-location', [string]$config.ffmpegDirectory)) { [void]$arguments.Add($arg) }
+    foreach ($arg in (Get-LingoYtDlpPluginArguments)) { [void]$arguments.Add($arg) }
     if ($config.denoPath) { [void]$arguments.Add('--js-runtimes'); [void]$arguments.Add("deno:$($config.denoPath)") }
     if ($CookieFile) { [void]$arguments.Add('--cookies'); [void]$arguments.Add($CookieFile) }
     return ,$arguments.ToArray()

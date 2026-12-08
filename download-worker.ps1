@@ -466,6 +466,7 @@ try {
             '--progress-template', 'download:__LINGOSAVE_PROGRESS__%(progress._percent_str)s|%(progress.speed)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.eta)s',
             '--no-quiet'
         )) { [void]$args.Add($value) }
+        foreach ($value in (Get-LingoYtDlpPluginArguments)) { [void]$args.Add($value) }
         if ($config.denoPath) {
             [void]$args.Add('--js-runtimes')
             [void]$args.Add("deno:$($config.denoPath)")

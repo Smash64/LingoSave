@@ -72,6 +72,7 @@ try {
     # Bilibili only calls its subtitle API when subtitle extraction is requested.
     # Simulate keeps this inspection read-only even when write-subs is enabled.
     $arguments = @('--no-config', '--dump-single-json', '--simulate', '--write-subs', '--write-auto-subs', '--no-playlist', '--no-colors')
+    $arguments += @(Get-LingoYtDlpPluginArguments)
     if ($DenoPath -and [System.IO.File]::Exists($DenoPath)) { $arguments += @('--js-runtimes', "deno:$DenoPath") }
     if ($CookiePath) {
         if (-not [System.IO.File]::Exists($CookiePath)) { throw 'The selected Cookie file is unavailable.' }

@@ -58,6 +58,7 @@ function Invoke-PreviewOne {
         $playlistOption = if ($singleBilibiliPart) { '--no-playlist' } else { '--yes-playlist' }
         $onError = if ($config.subscriptionScan) { '--abort-on-error' } else { '--no-abort-on-error' }
         $arguments = @('--no-config', '--dump-single-json', '--flat-playlist', $playlistOption, $onError, '--no-warnings', '--no-colors')
+        $arguments += @(Get-LingoYtDlpPluginArguments)
         if ($config.denoPath) { $arguments += @('--js-runtimes', "deno:$($config.denoPath)") }
         $metadata = Get-LingoCookieMetadata -Site $site -StoreRoot $storeRoot
         if ($metadata) {

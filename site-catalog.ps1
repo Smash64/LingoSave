@@ -9,6 +9,15 @@ foreach ($definition in $script:LingoSiteCatalog) {
     }
 }
 function Get-LingoSites { return @($script:LingoSiteCatalog) }
+
+function Get-LingoYtDlpPluginArguments {
+    # The portable engine finds these next to itself. A Homebrew engine lives outside the app.
+    $directory = Join-Path $PSScriptRoot 'tools/yt-dlp-plugins'
+    if ([IO.Directory]::Exists($directory)) {
+        return '--plugin-dirs', $directory
+    }
+}
+
 function Get-LingoSiteDefinition {
     param([string]$Id)
     foreach ($site in $script:LingoSiteCatalog) { if ([string]$site.id -eq $Id) { return $site } }
