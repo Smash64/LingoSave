@@ -4,9 +4,11 @@ LingoSave 是本机视频下载客户端。支持一次粘贴多个网站的视�
 
 ## macOS 安装包下载
 
-[下载 Apple 芯片版 macOS 预览包](https://github.com/Smash64/LingoSave/releases/download/macos-preview-ce626ea/LingoSave-macOS-arm64-preview.zip) · [查看发布说明和安装方法](https://github.com/Smash64/LingoSave/releases/tag/macos-preview-ce626ea)
+[下载 Apple 芯片版 macOS 预览包](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-macOS-arm64-0.1.1.zip) · [查看发布说明和安装方法](https://github.com/Smash64/LingoSave/releases/tag/macos-preview-ce626ea)
 
-解压后将 `LingoSave.app` 拖入“应用程序”。运行依赖和限制见包内“安装说明.txt”。此链接为已发布的旧预览包，尚不包含本次 Radio France 封面修复。
+解压后将 `LingoSave.app` 拖入“应用程序”。运行依赖和限制见包内“安装说明.txt”。下载链接指向仓库内的 0.1.1 预览包，包含 Radio France 插件加载、封面嵌入修复，并将界面固定为浅色。Releases 中的旧包不包含这些修复。
+
+macOS 0.1.1 使用应用内的 Radio France 适配插件解析系列页，不调用默认 `RadioFrancePodcast` 的旧元数据接口。插件缺失时提示重新安装完整应用包。更新时先退出旧服务，再替换“应用程序”中的 LingoSave.app 并重新打开，失败任务可点“重试任务”。界面和表单控件固定为浅色，不随系统外观切换。
 
 ## 启动
 

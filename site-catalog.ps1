@@ -13,9 +13,11 @@ function Get-LingoSites { return @($script:LingoSiteCatalog) }
 function Get-LingoYtDlpPluginArguments {
     # The portable engine finds these next to itself. A Homebrew engine lives outside the app.
     $directory = Join-Path $PSScriptRoot 'tools/yt-dlp-plugins'
-    if ([IO.Directory]::Exists($directory)) {
-        return '--plugin-dirs', $directory
+    $extractor = Join-Path $directory 'lingosave/yt_dlp_plugins/extractor/lingosave_radiofrance.py'
+    if (-not [IO.File]::Exists($extractor)) {
+        throw '站点适配插件缺失，请重新安装完整的 LingoSave 应用包。'
     }
+    return '--plugin-dirs', $directory
 }
 
 function Get-LingoSiteDefinition {

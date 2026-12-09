@@ -1,4 +1,4 @@
-:root{font-family:'Microsoft YaHei UI','PingFang SC',system-ui,sans-serif;color:#202923;background:#f5f4f0;font-synthesis:none;--surface:#fff;--surface-soft:#f8f9f5;--line:#e7eae3;--text:#202923;--muted:#788078;--green:#315f4d;--green-deep:#234d3c;--green-soft:#eaf2ec;--orange:#b76a35;--shadow:0 16px 48px rgba(37,56,43,.035)}
+:root{color-scheme:only light;font-family:'Microsoft YaHei UI','PingFang SC',system-ui,sans-serif;color:#202923;background:#f5f4f0;font-synthesis:none;--surface:#fff;--surface-soft:#f8f9f5;--line:#e7eae3;--text:#202923;--muted:#788078;--green:#315f4d;--green-deep:#234d3c;--green-soft:#eaf2ec;--orange:#b76a35;--shadow:0 16px 48px rgba(37,56,43,.035)}
 *{box-sizing:border-box}
  [hidden]{display:none!important}
 body{margin:0;min-width:320px}
@@ -217,29 +217,7 @@ to{opacity:1;transform:translateY(0)}
 .topbar{padding:0 17px}
 }
 
-@media(prefers-color-scheme:dark){:root{color:#e3ebe4;background:#151d18;--surface:#202b23;--surface-soft:#263228;--line:#344238;--text:#e3ebe4;--muted:#9aa99c;--green:#82aa8b;--green-deep:#5d936c;--green-soft:#2b4432;--shadow:none}
-.sidebar{background:#1a251d;border-color:#2b392e}
-.button-primary{background:#4f8060}
-.brand small,.sidebar-foot{color:#849487}
-.nav-button{color:#9baa9b}
-.nav-button:hover,.nav-button.is-active{background:#28372b;color:#b8ddbd}
-.topbar,.mobile-nav{background:#19221b}
-.prototype-badge,.notice{background:#26372a;border-color:#344b38;color:#aed0af}
-.panel,.resource-card,.task-card,.empty-state,.folder-dialog{background:#202b23}
-.pill,.cookie-icon,.empty-symbol{background:#2d4332;border-color:#3c5942;color:#a7d4af}
-.section-head p,.page-heading p:last-child,.helper-text,.muted,.resource-copy p,.resource-meta,.language-label span,.preview-line,.task-subtitle,.task-details span,.cookie-demo p{color:#9aa99c}
-.url-row input,.field input,.field select,.chip,.button-secondary{background:#253129;border-color:#3c4d3f;color:#d9e8dc}
-.segmented,.cookie-demo,.task-snapshot,.detail-track{background:#263429;border-color:#3b4b3d}
-.segmented button.is-selected{background:#344b39;color:#c5ebca}
-.chip.is-selected,.folder-choice:has(input:checked){background:#31503a;border-color:#639371;color:#d2eed5}
-.chip:disabled{background:#243026;border-color:#344236;color:#6c8070}
-.sample-row button,.folder-choice{background:#263429;border-color:#3c4c3e;color:#a8c6ad}
-.preview-line,.task-details,.language-line+.language-line,.language-details{border-color:#344236}
-.action-bar span{color:#9aa99c}
-.folder-dialog{color:#e3ebe4}
-.dialog-close{background:#314034;color:#b0bdb1}
-.toast{background:#456e51}
-}
+
 
 .batch-textarea{width:100%;min-height:150px;resize:vertical;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);padding:14px 15px;font:12px/1.8 ui-monospace,SFMono-Regular,Consolas,monospace;outline:none}
 .batch-textarea:focus{border-color:#80a892;box-shadow:0 0 0 2px rgba(91,146,104,.12)}
@@ -323,9 +301,9 @@ to{opacity:1;transform:translateY(0)}
 .notice.is-connected{background:#ecf5ec;border-color:#d7e7d8;color:#4c7752}
 @media(max-width:520px){.batch-input-footer{align-items:stretch;flex-direction:column}.batch-input-footer .button{width:100%}.batch-config-grid{grid-template-columns:1fr}.batch-save-row,.settings-path-row{align-items:stretch;flex-direction:column}.batch-save-row .button,.settings-path-row .button{width:100%}}
 @media(max-width:520px){.inspection-row{display:block}.inspection-row span{display:block;text-align:left;margin-top:4px}}
-@media(prefers-color-scheme:dark){.batch-source.has-error{background:#3b2b29;border-color:#84584d}.notice.is-connected{background:#263c2b;border-color:#3a5941;color:#acd4b0}}
-@media(prefers-color-scheme:dark){.task-status.status-failed,.task-status.status-partial{background:#422d2a;color:#e1a597}.task-status.status-cancelled{background:#303832;color:#b0b8b0}}
-@media(prefers-color-scheme:dark){.cookie-status{background:#303d32;color:#aab9ac}.cookie-status.is-imported{background:#2d4934;color:#b8d9bd}}
+
+
+
 
 .media-parts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:1px 0 8px}
 .media-part{display:flex;align-items:flex-start;gap:10px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);padding:12px;cursor:pointer;min-width:0}
@@ -357,7 +335,7 @@ to{opacity:1;transform:translateY(0)}
 .job-asset .field-error{margin:5px 0 0}
 .job-item-status.status-unavailable{color:#a36b3f}
 @media(max-width:720px){.media-parts{grid-template-columns:1fr}}
-@media(prefers-color-scheme:dark){.media-part:has(input:checked),.inspection-choice:has(input:checked){background:#2c4432;border-color:#52775b}}
+
 
 .task-status.status-paused,.task-status.status-pausing{background:var(--green-soft);color:var(--green)}
 .task-status.status-waiting_network{background:#fff4df;color:#956422}
@@ -399,7 +377,7 @@ to{opacity:1;transform:translateY(0)}
 .history-empty{margin:7px 0}
 .clipboard-helper{position:fixed;left:-9999px;top:0}
 @media(max-width:520px){.history-panel-heading,.history-inline-heading{align-items:flex-start;flex-direction:column;gap:5px}.mobile-nav{gap:2px;padding-left:10px;padding-right:10px}.mobile-nav button{padding:9px 4px;font-size:10px}.job-item-heading-actions{flex-wrap:wrap;justify-content:flex-end;max-width:110px}}
-@media(prefers-color-scheme:dark){.task-status.status-waiting_network{background:#433a28;color:#dfbd80}.job-item-status.status-waiting_network{color:#dfbd80}.history-failure-error,.history-failure-status,.history-button.history-delete{color:#e1a597}}
+
 
 
 .video-choice{display:flex;align-items:center;gap:10px;cursor:pointer}.video-choice input{width:17px;height:17px;flex-shrink:0;accent-color:var(--green)}.video-choice-toolbar{display:flex;gap:10px;margin-bottom:12px}
@@ -422,4 +400,3 @@ to{opacity:1;transform:translateY(0)}
 .library-badge.is-missing{color:#a34c3a}
 .library-badge:focus-visible{outline:2px solid var(--green);outline-offset:2px}
 .video-choice-toolbar:has(#choose-unarchived:not([hidden])){display:flex;flex-wrap:wrap;gap:8px}
-@media(prefers-color-scheme:dark){.library-badge.is-missing{color:#e1a597}}
