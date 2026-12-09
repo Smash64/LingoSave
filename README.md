@@ -4,11 +4,13 @@ LingoSave 是本机视频下载客户端。支持一次粘贴多个网站的视�
 
 ## macOS 安装包下载
 
-[下载 Apple 芯片版 macOS 预览包](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-macOS-arm64-0.1.1.zip) · [查看发布说明和安装方法](https://github.com/Smash64/LingoSave/releases/tag/macos-preview-ce626ea)
+[下载 Apple 芯片版 macOS 预览包](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-macOS-arm64-0.2.0.zip) · [查看安装说明](https://github.com/Smash64/LingoSave/blob/main/macos/%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E.txt)
 
-解压后将 `LingoSave.app` 拖入“应用程序”。运行依赖和限制见包内“安装说明.txt”。下载链接指向仓库内的 0.1.1 预览包，包含 Radio France 插件加载、封面嵌入修复，并将界面固定为浅色。Releases 中的旧包不包含这些修复。
+解压后将 `LingoSave.app` 拖入“应用程序”。运行依赖和限制见包内“安装说明.txt”。下载链接指向仓库内的 0.2.0 独立客户端预览包，包含 Radio France 插件加载、封面嵌入修复，并将界面固定为浅色。Releases 中的旧包不包含这些修复。
 
-macOS 0.1.1 使用应用内的 Radio France 适配插件解析系列页，不调用默认 `RadioFrancePodcast` 的旧元数据接口。插件缺失时提示重新安装完整应用包。更新时先退出旧服务，再替换“应用程序”中的 LingoSave.app 并重新打开，失败任务可点“重试任务”。界面和表单控件固定为浅色，不随系统外观切换。
+macOS 0.2.0 使用应用内的 Radio France 适配插件解析系列页，不调用默认 `RadioFrancePodcast` 的旧元数据接口。插件缺失时提示重新安装完整应用包。更新时先退出旧服务，再替换“应用程序”中的 LingoSave.app 并重新打开，失败任务可点“重试任务”。界面和表单控件固定为浅色，不随系统外观切换。
+
+macOS 版使用原生 AppKit 窗口和系统 WebKit 承载现有界面，启动时不再打开浏览器。关闭窗口后下载继续，点击 Dock 图标或菜单“显示 LingoSave”重新打开；Command+Q 或“退出 LingoSave”结束客户端与后台服务，有未完成任务时会确认。原有设置和下载记录保留。包内自带 .NET 运行时，仍需安装 PowerShell、yt-dlp 和 FFmpeg。
 
 ## 启动
 
@@ -143,6 +145,6 @@ Windows 和 macOS 下载 Radio France 的 MP3、M4A 时均会获取节目封面�
 - 可用格式、音轨和字幕取决于网站返回的数据；字幕的“网站字幕”来源不一定能证明由人工制作。真实网站可能限制访问、变更格式或拒绝自动字幕下载。
 - 多站点多音轨与字幕的真实样本仍需逐站回归。Cookie 导入窗口和系统目录选择窗口尚需人工点选验收。
 - 本机服务打开系统目录选择窗口时可能暂时阻塞其他接口请求，选择或取消后恢复。
-- 本版本依赖本机浏览器、项目脚本与工具，没有安装器或自动更新。
+- Windows 版依赖本机浏览器，macOS 版内嵌系统 WebKit；两版仍依赖下载工具，没有自动更新。
 
 音频输出支持“原始音频”和“MP3”多选，新任务默认原始音频。原始音频保留原编码，必要时仅无损提取；同时选择时复用原始下载缓存。原资源已经是 MP3 时直接保存；两项都选则分别保存，文件名冲突按现有规则编号。已有任务继续使用原 MP3 设置以保留恢复兼容性。

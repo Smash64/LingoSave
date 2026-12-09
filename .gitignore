@@ -12,3 +12,6 @@ __pycache__/
 .env.*
 cookies.txt
 cookies-*.txt
+
+bin/
+obj/

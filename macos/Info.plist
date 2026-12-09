@@ -7,7 +7,9 @@
   <key>CFBundleExecutable</key><string>LingoSave</string>
   <key>CFBundleIconFile</key><string>LingoSave.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.1</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>0.2.0</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>LSMinimumSystemVersion</key><string>27.0</string>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSRequiresAquaSystemAppearance</key><true/>
 </dict></plist>
