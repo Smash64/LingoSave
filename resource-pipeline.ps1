@@ -240,7 +240,8 @@ function Invoke-LingoMediaProcessing {
         Reset-TransferStatus;Set-TransferPhase $Phase;Stop-TransferRates
         $script:status.message=if($Message){$Message}elseif($Phase -eq 'merge' -and $script:currentAsset.type -eq 'audio'){'正在无损提取音轨'}elseif($Phase -eq 'merge'){'正在合并视频和音轨'}else{'正在转换资源'}
         Save-ResourceStatus -Force
-        $executable=if($Executable){$Executable}else{Join-Path ([string]$config.ffmpegDirectory) 'ffmpeg.exe'}
+        $ffmpegName = if ($script:LingoWindows) { 'ffmpeg.exe' } else { 'ffmpeg' }
+        $executable=if($Executable){$Executable}else{Join-Path ([string]$config.ffmpegDirectory) $ffmpegName}
         if(-not [IO.File]::Exists($executable)){throw 'ffmpeg 不存在。'}
         $result=Invoke-LingoYtDlpAttempt -Arguments $Arguments -Executable $executable -Processing
         if($result.code -ne 0){throw ('媒体处理失败，退出代码 '+$result.code+'：'+$result.error)}

@@ -34,7 +34,7 @@ $script:partialRoot = Join-Path ([string]$config.path) '.lingosave-partials'
 [void][System.IO.Directory]::CreateDirectory($script:partialRoot)
 $extraPaths = @([string]$config.ffmpegDirectory)
 if ($config.denoPath) { $extraPaths += (Split-Path -Parent ([string]$config.denoPath)) }
-$env:PATH = ($extraPaths -join ';') + ';' + $env:PATH
+$env:PATH = ($extraPaths -join [IO.Path]::PathSeparator) + [IO.Path]::PathSeparator + $env:PATH
 $env:PYTHONIOENCODING = 'utf-8'
 
 $script:nativeJobAvailable = $false

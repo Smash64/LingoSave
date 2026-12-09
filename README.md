@@ -1,6 +1,12 @@
-# LingoSave 语影（Windows）
+# LingoSave 语影（Windows / macOS）
 
 LingoSave 是本机视频下载客户端。支持一次粘贴多个网站的视频和 Radio France 播客链接；播放列表按整份列表下载，预览只显示前 20 项。请只保存有权下载的内容。
+
+## macOS 安装包下载
+
+[下载 Apple 芯片版 macOS 预览包](https://github.com/Smash64/LingoSave/releases/download/macos-preview-ce626ea/LingoSave-macOS-arm64-preview.zip) · [查看发布说明和安装方法](https://github.com/Smash64/LingoSave/releases/tag/macos-preview-ce626ea)
+
+解压后将 `LingoSave.app` 拖入“应用程序”。运行依赖和限制见包内“安装说明.txt”。此链接为已发布的旧预览包，尚不包含本次 Radio France 封面修复。
 
 ## 启动
 
@@ -109,6 +115,10 @@ Bilibili 解析会主动查询外挂字幕；弹幕 XML 不作为外挂字幕列
 支持 `radiofrance.fr` 的播客单集和系列（France Culture、France Inter、France Info、France Musique、FIP、Mouv）。粘贴链接即可解析，系列会展开所有分集，自动在保存目录下创建系列标题文件夹，并按分集标题保存为 MP3，例如 `Épisode 1_5 · La veillée.mp3`。保留网站给出的分集编号；同名文件照常编号避免覆盖。
 
 广播节目自动识别为音频，无需取消默认的视频与字幕选项；单独请求不存在的字幕会跳过，不会额外下载音频。支持现有并行、进度、暂停继续、失败记录和重试。音频下载完成后可通过文件夹按钮定位文件。
+
+Windows 和 macOS 下载 Radio France 的 MP3、M4A 时均会获取节目封面并嵌入音频。系列下载沿用系列页的独特背景图，单集使用该单集图片；优先原始尺寸，无法获取时回退到网页封面。图片保留原比例，嵌入时不重新编码音轨。缺少图片或图片下载失败时仍保留音频。macOS 使用本机 `ffmpeg`，无需 Windows 的 `ffmpeg.exe`。此前下载的文件不会自动补封面，需要重新下载。
+
+跨平台封面回归可运行 `pwsh -NoProfile -File tests/radio-cover-portable.ps1`，需要 PATH 中有 Python、yt-dlp、FFmpeg 和 ffprobe。测试使用临时目录与 localhost，实际下载图片并验证 MP3/M4A 的内嵌封面、原图尺寸、音频未改变，以及图片失败时保留音频，不访问用户下载。
 
 站点适配通过 `tools/yt-dlp-plugins/lingosave` 加载，必须与 `tools/yt-dlp.exe` 一起保留。兼容网页结构化音频及官方播放器 AOD 接口；使用公开页面中的标题和分集信息，解析网页数据时不执行网页 JavaScript。网站尚未提供音源或限制下载时，任务显示原因，可稍后重试。
 
