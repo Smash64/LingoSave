@@ -23,4 +23,9 @@ $plan=New-LingoResourcePlan -Info $info -SourceUrl $source -Config @{parts=@{vid
 Check (@($plan.assets|Where-Object type -eq 'audio').Count-eq 1-and@($plan.assets|Where-Object type -eq 'video').Count-eq 1) 'video and independent HLS audio remain separately planned'
 [void](Normalize-LingoMediaInfo -Info $info -SourceUrl $source)
 Check ($info.formats[1].acodec-eq'unknown') 'cached normalized metadata is stable across repeated inspection'
+foreach ($url in @('https://soundcloud.com/u/song','https://name.bandcamp.com/track/song','https://mixcloud.com/u/song','https://radiofrance-podcast.net/podcast09/test.xml')) {
+    $audio = @{id='song';title='Song';formats=@(@{format_id='a1';vcodec='none';acodec='mp3';abr=192})}
+    $plan=New-LingoResourcePlan -Info $audio -SourceUrl $url -Config @{parts=@{video=$true;audio=$false;subtitles=$false}}
+    Check ($plan.assets.Count -eq 1 -and $plan.assets[0].type -eq 'audio') "default audio plan for $url"
+}
 Write-Host "PASS $script:checks generic HLS media checks."

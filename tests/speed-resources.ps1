@@ -147,7 +147,7 @@ public static class SpeedAdapter {
     $variantAssets = @($variantResult.items[0].assets | Where-Object status -eq 'completed')
     $variantCalls = @([IO.File]::ReadAllLines($env:LINGO_SPEED_LOG) | Select-Object -Skip $beforeVariants)
     Assert-Speed ($variantResult.status -eq 'completed' -and $variantAssets.Count -eq 4) 'all four audio outputs complete from the same requested track'
-    Assert-Speed (@($variantCalls | Where-Object {$_ -match '\|select\|fr$'}).Count -eq 1) 'one yt-dlp format selection serves all four audio outputs'
+    Assert-Speed (@($variantCalls | Where-Object {$_ -match '\|select\|fr$'}).Count -eq 0) 'a known audio ID needs no extra yt-dlp selection for four outputs'
     Assert-Speed (@($variantCalls | Where-Object {$_ -match '\|probe\|.*\\raw\\.*\\media\.m4a$'}).Count -eq 1) 'one FFprobe invocation serves validation and all raw audio encoding decisions'
     $preparedWrites = @($variantCalls | Where-Object {$_ -match '\|prepared\|\d+$'} | ForEach-Object {($_ -split '\|')[-1]} | Sort-Object -Unique)
     Assert-Speed ($preparedWrites.Count -eq 1) 'format selection and transfer use the same prepared metadata file version'

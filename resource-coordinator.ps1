@@ -156,11 +156,10 @@ function Get-CoordinatorMetadata {
     $cachePath=Get-LingoMetadataPath -StoreRoot $script:storeRoot -Url $Url -CookieRevision $Revision -Mode source
     $envelope=Read-LingoJson -Path $cachePath
     if(Test-LingoMetadataFresh -Envelope $envelope -Url $Url -CookieRevision $Revision){return $envelope}
-    $site=Get-CoordinatorSite $Url
-    $uri=[Uri]$Url
-    $noPlaylist=($site -eq 'bilibili' -and $uri.AbsolutePath -match '^/video/' -and $uri.Query -match '(?:^\?|&)p=[1-9][0-9]*(?:&|$)')
+    $noPlaylist=$explicitBiliPart
     $args=[Collections.Generic.List[string]]::new()
     foreach($arg in @('--no-config','--no-colors','--newline','--socket-timeout','15','--retries','3','--extractor-retries','3','--dump-single-json','--simulate','--write-subs','--write-auto-subs','--flat-playlist','--ffmpeg-location',[string]$config.ffmpegDirectory)){[void]$args.Add($arg)}
+    foreach ($arg in (Get-LingoPluginArguments $config.ytDlpPath)) { [void]$args.Add($arg) }
     if($config.denoPath){[void]$args.Add('--js-runtimes');[void]$args.Add("deno:$($config.denoPath)")}
     if($CookieFile){[void]$args.Add('--cookies');[void]$args.Add($CookieFile)}
     [void]$args.Add($(if($noPlaylist){'--no-playlist'}else{'--yes-playlist'}))
@@ -188,8 +187,10 @@ function Get-CoordinatorMetadata {
                 $info=ConvertFrom-Json -InputObject $output -ErrorAction Stop
                 if($errorText -match '(?i)subtitles are only available when logged in|login required.*subtitles|subtitles.*login required'){Set-LingoObjectField $info 'subtitleAvailability' 'login-required'}
                 $complete=($info._type -notin @('playlist','multi_video') -and $null -eq $info.entries -and $info.formats -and @($info.formats | Where-Object {$_ -and $_.url}).Count -gt 0)
+                # A complete single item already satisfies the first lookup on the next request.
+                if ($complete -and $singleAllowed) { $cachePath = $singlePath }
                 $saved=Save-LingoMetadataCache -Path $cachePath -Url $Url -CookieRevision $Revision -Info $info -Complete:$complete
-                if($complete){[void](Save-LingoMetadataCache -Path (Get-LingoMetadataPath -StoreRoot $script:storeRoot -Url $Url -CookieRevision $Revision) -Url $Url -CookieRevision $Revision -Info $info -Complete -FetchedAt $saved.fetchedAt)}
+                if($complete -and -not $singleAllowed){[void](Save-LingoMetadataCache -Path (Get-LingoMetadataPath -StoreRoot $script:storeRoot -Url $Url -CookieRevision $Revision) -Url $Url -CookieRevision $Revision -Info $info -Complete -FetchedAt $saved.fetchedAt)}
                 return $saved
             }
             if(-not (Test-LingoNetworkError -Message $errorText)){

@@ -371,7 +371,99 @@
     return subscriptionAction('/api/subscriptions', 'POST', { url, options, autoDownload: false }, '订阅已添加');
   }
 
+  function askRedownload(matches, canSkip, unresolved) {
+    const dialog = node('dialog', 'duplicate-dialog');
+    const title = node('h2', '', '已有下载归档');
+    title.id = 'duplicate-title';
+    dialog.setAttribute('aria-labelledby', title.id);
+    const list = node('ul');
+    for (const name of matches) list.append(node('li', '', name));
+    const actions = node('div', 'duplicate-actions');
+    function button(label, value, primary = false) {
+      const el = node('button', 'button ' + (primary ? 'button-primary' : 'button-secondary'), label);
+      el.type = 'button';
+      el.addEventListener('click', () => dialog.close(value));
+      actions.append(el);
+      return el;
+    }
+    const cancel = button('取消', 'cancel');
+    if (canSkip) button('跳过重复项', 'skip', true);
+    button('重新下载', 'again', !canSkip);
+    dialog.append(title, node('p', '', '本次选择中有 ' + matches.length + ' 项已有归档，是否重新下载？'), list);
+    if (unresolved) dialog.append(node('p', '', '此列表曾下载过部分或全部节目。取消后点击“解析链接”，可逐集查重。'));
+    dialog.append(actions);
+    return new Promise((resolve) => {
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        resolve(dialog.returnValue);
+      }, { once: true });
+      document.body.append(dialog);
+      dialog.showModal();
+      cancel.focus();
+    });
+  }
+
+  async function confirmDownload(payload) {
+    const preview = batchState.preview;
+    const input = $('#batch-urls').value;
+    const sources = new Map((preview?.items || []).map(item => [item.url, item]));
+    const { archives = [] } = await batchApi('/api/archive');
+    if (input !== $('#batch-urls').value || preview !== batchState.preview) return false;
+    updateArchiveRecords(archives);
+    updatePreviewBadges();
+    const lists = new Map();
+    for (const archive of archives) {
+      for (const item of archive.items || []) {
+        const key = urlKey(item.sourceUrl);
+        if (key && key !== urlKey(item.url)) lists.set(key, archive.title || item.sourceUrl);
+      }
+    }
+    const matches = [];
+    const keep = [];
+    const selected = {};
+    const removed = new Set();
+    let unresolved = false;
+    for (const url of payload.urls) {
+      const source = sources.get(url) || { url };
+      if (source.kind === 'playlist' && source.entries?.length) {
+        const ids = payload.selectedVideos[url] && new Set(payload.selectedVideos[url]);
+        const remaining = [];
+        for (const entry of source.entries) {
+          const id = String(entry.id || previewEntryUrl(entry, source));
+          if (ids && !ids.has(id)) continue;
+          const found = archiveForPreview(source, entry);
+          if (found) {
+            matches.push(entry.title || found.item.title || id);
+            removed.add(previewEntryUrl(entry, source));
+          } else remaining.push(id);
+        }
+        if (remaining.length) {
+          keep.push(url);
+          if (remaining.length !== source.entries.length) selected[url] = remaining;
+        }
+      } else {
+        const found = archiveForPreview(source);
+        const list = lists.get(urlKey(url));
+        if (list) unresolved = true;
+        if (found || list) matches.push(source.title || found?.item.title || list || url);
+        else keep.push(url);
+      }
+    }
+    if (!matches.length) return true;
+    const choice = await askRedownload(matches, keep.length > 0 && !unresolved, unresolved);
+    if (choice === 'again') return true;
+    if (choice !== 'skip') return false;
+    payload.urls = keep;
+    payload.selectedVideos = selected;
+    const retained = new Set(keep);
+    for (const url of Object.keys(payload.sourceSelections)) {
+      if (!retained.has(batchState.sourceOwners.get(url) || url) || removed.has(url)) delete payload.sourceSelections[url];
+    }
+    return true;
+  }
+
   window.lingoLibrary = {
+    confirmDownload,
     beginPreview() {
       previewBadges.length = 0;
       subscriptionButtons.length = 0;

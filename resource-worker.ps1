@@ -7,7 +7,6 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $config = Read-LingoJson -Path $ConfigPath -ThrowOnError
 . (Join-Path $PSScriptRoot 'credential-store.ps1')
 . (Join-Path $PSScriptRoot 'resource-planner.ps1')
-. (Join-Path $PSScriptRoot 'media-normalization.ps1')
 . (Join-Path $PSScriptRoot 'media-cache.ps1')
 . (Join-Path $PSScriptRoot 'transfer-slots.ps1')
 . (Join-Path $PSScriptRoot 'resource-pipeline.ps1')
@@ -352,13 +351,14 @@ function Get-BaseArguments {
     param([string]$CookieFile)
     $arguments = [System.Collections.Generic.List[string]]::new()
     foreach ($arg in @('--no-config', '--no-colors', '--newline', '--windows-filenames', '--socket-timeout', '15', '--retries', '3', '--extractor-retries', '3', '--fragment-retries', '3', '--retry-sleep', 'http:exp=1:8', '--retry-sleep', 'fragment:exp=1:8', '--ffmpeg-location', [string]$config.ffmpegDirectory)) { [void]$arguments.Add($arg) }
+    foreach ($arg in (Get-LingoPluginArguments $config.ytDlpPath)) { [void]$arguments.Add($arg) }
     if ($config.denoPath) { [void]$arguments.Add('--js-runtimes'); [void]$arguments.Add("deno:$($config.denoPath)") }
     if ($CookieFile) { [void]$arguments.Add('--cookies'); [void]$arguments.Add($CookieFile) }
     return ,$arguments.ToArray()
 }
 
 function Get-InspectionInfo {
-    param([string]$Url, [string]$CookieFile, [switch]$Flat, [switch]$NoPlaylist, [switch]$Force)
+    param([string]$Url, [string]$CookieFile, [switch]$Flat, [switch]$NoPlaylist, [switch]$Force, [switch]$RecoverRadio)
     $revision = Get-LingoCookieRevisionForUrl $Url
     $active = $script:inspectionMetadata
     if (-not $Force -and $active -and $active.url -ceq $Url -and $active.revision -ceq $revision -and
@@ -396,6 +396,10 @@ function Get-InspectionInfo {
     $arguments = [Collections.Generic.List[string]]::new()
     foreach ($arg in (Get-BaseArguments $CookieFile)) { [void]$arguments.Add([string]$arg) }
     foreach ($arg in @('--dump-single-json', '--simulate', '--write-subs', '--write-auto-subs')) { [void]$arguments.Add($arg) }
+    if ($RecoverRadio) {
+        [void]$arguments.Add('--extractor-args')
+        [void]$arguments.Add('lingoradiofrance:recover=1')
+    }
     if ($Flat) { [void]$arguments.Add('--flat-playlist') }
     if ($NoPlaylist) { [void]$arguments.Add('--no-playlist') } else { [void]$arguments.Add('--yes-playlist') }
     [void]$arguments.Add($Url)

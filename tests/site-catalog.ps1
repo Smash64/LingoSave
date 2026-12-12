@@ -5,13 +5,14 @@ $root=Split-Path -Parent $PSScriptRoot
 $script:checks=0
 function Check([bool]$Value,[string]$Name){if(-not$Value){throw $Name};$script:checks++;Write-Host ('PASS '+$Name)}
 $cases=@{
+ 'https://soundcloud.com/artist/demo'='soundcloud';'https://artist.bandcamp.com/track/demo'='bandcamp';'https://www.mixcloud.com/name/demo/'='mixcloud';
  'https://www.youtube.com/watch?v=sample12345'='youtube';'https://b23.tv/abc'='bilibili';'https://www.arte.tv/fr/videos/115508-001-A/test/'='arte';'https://www.radiofrance.fr/franceculture/podcasts/test'='radiofrance';
  'https://podcasts.ina.fr/main/pub/emission/15180'='ina';'https://podcasts.ina.fr/main/pub/emission/15180-La-L%C3%A9gende-des-chevaliers-de-la-Table-ronde'='ina';'https://podcasts.ina.fr/main/pub/podcast/2081062-Bande-annonce?productor=test'='ina';'https://podcasts.ina.fr/main/pub/podcast/2081062?productor=test'='ina';
  'https://player.vimeo.com/video/76979871'='vimeo';'https://dai.ly/x84sh87'='dailymotion';'https://www.ted.com/talks/demo'='ted';'https://x.com/demo/status/123'='twitter';'https://fb.watch/demo/'='facebook';'https://www.instagram.com/reel/demo/'='instagram';'https://vm.tiktok.com/demo/'='tiktok';'https://v.douyin.com/demo/'='douyin';'https://xhslink.com/demo/'='xiaohongshu';'https://www.acfun.cn/v/ac123'='acfun';'https://tv.cctv.com/2026/11/03/VIDEexample.shtml'='cctv'
 }
 foreach($url in $cases.Keys){Check ((Get-LingoSiteForUrl $url).id-ceq$cases[$url]) ('correct provider for '+$cases[$url])}
-Check (@(Get-LingoSites).Count-eq 16) 'registry contains all sixteen configured providers'
-foreach($bad in @('http://localhost/','http://127.0.0.1/','http://192.168.1.1/','file:///D:/sample.mp4','https://vimeo.com.evil.invalid/a','https://evilvimeo.com/a','https://vimeo.com@evil.invalid/a','https://vimeo.com:8443/a','https://www.radiofrance.fr/franceculture/')){$blocked=$false;try{[void](Get-LingoSiteForUrl $bad)}catch{$blocked=$true};Check $blocked 'unsupported URL stays blocked'}
+Check (@(Get-LingoSites).Count-eq 19) 'registry contains all nineteen configured providers'
+foreach($bad in @('https://soundcloud.com.example.org/track','http://localhost/','http://127.0.0.1/','http://192.168.1.1/','file:///D:/sample.mp4','https://vimeo.com.evil.invalid/a','https://evilvimeo.com/a','https://vimeo.com@evil.invalid/a','https://vimeo.com:8443/a','https://www.radiofrance.fr/franceculture/')){$blocked=$false;try{[void](Get-LingoSiteForUrl $bad)}catch{$blocked=$true};Check $blocked 'unsupported URL stays blocked'}
 Check ((Get-LingoSiteForUrl 'https://WWW.VIMEO.COM/123').id-eq'vimeo') 'hostname recognition is case insensitive'
 Check ((Resolve-LingoMediaEntryUrl -Entry @{id='123456';ie_key='Vimeo'})-ceq'https://vimeo.com/123456') 'Vimeo ID-only playlist entries get a canonical URL'
 Check ((Resolve-LingoMediaEntryUrl -Entry @{id='x84sh87'} -Site dailymotion)-ceq'https://www.dailymotion.com/video/x84sh87') 'Dailymotion parent scope resolves flat entries'

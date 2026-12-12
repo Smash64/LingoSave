@@ -803,6 +803,10 @@ function renderBatchPreview() {
     url.textContent = item.url || '';
     if (item.kind === 'playlist' && item.entries?.length) card.append(title); else addVideoChoice(card, item, null, title);
     card.append(meta, url);
+    if (!item.error && item.platform === 'Radio France') {
+      const source = { rss: '官方 RSS', 'snapshot-link': '历史页面中的原站音频', 'snapshot-audio': 'Internet Archive 音频快照' }[item.recovery];
+      if (source) meta.textContent += ' · ' + source;
+    }
     if (!item.error && item.kind === 'playlist') window.lingoLibrary?.attachSubscription(card, item);
     if (!item.error && item.kind !== 'playlist') window.lingoLibrary?.attachArchiveBadge(card, item);
     if (!item.error && ['video', 'audio'].includes(item.kind)) addInspectionPicker(card, item.url, requestId);
@@ -926,6 +930,7 @@ async function startBatch() {
   refreshBatchControls();
   let submitted = false;
   try {
+    if (window.lingoLibrary && !await window.lingoLibrary.confirmDownload(payload)) return;
     const result = await batchApi('/api/jobs', { method: 'POST', body: JSON.stringify(payload) });
     submitted = true;
     displaySubmittedHistory(result, payload.urls);
@@ -1292,6 +1297,7 @@ function renderRealJobs() {
 let jobsPollTimer;
 let taggedJobs;
 let jobsETag;
+let historyCheckedJobs;
 
 function scheduleRealJobsPoll(startedAt = performance.now()) {
   clearTimeout(jobsPollTimer);
@@ -1321,7 +1327,8 @@ async function refreshRealJobs() {
       taggedJobs = jobsETag ? batchState.lastJobs : undefined;
       renderRealJobs();
     }
-    if (!batchState.historyPending && !batchState.historyActions.size) {
+    if (batchState.lastJobs !== historyCheckedJobs && !batchState.historyPending && !batchState.historyActions.size) {
+      historyCheckedJobs = batchState.lastJobs;
       const historySnapshot = JSON.stringify(batchState.lastJobs.filter((job) => ['completed', 'partial', 'failed'].includes(job.status)).map((job) => [job.id, job.status, job.attempt]));
       if (historySnapshot !== batchState.historyJobSnapshot) {
         batchState.historyJobSnapshot = historySnapshot;
@@ -1669,7 +1676,8 @@ renderCookieSettings();
 renderRecentFolders();
 renderLinkHistory();
 checkBatchService();
-setInterval(() => { if (!document.hidden) void checkBatchService(); }, 5000);
+// The jobs request already detects disconnections. Keep the fast reconnect loop when offline.
+setInterval(() => { if (!document.hidden && !batchState.online) void checkBatchService(); }, 5000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     clearTimeout(jobsPollTimer);

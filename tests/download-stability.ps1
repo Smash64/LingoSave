@@ -72,7 +72,9 @@ try {
     Assert-Stable ($done.status -eq 'completed' -and $done.completed -eq 2 -and @($done.items).Count -eq 2) 'resume uses same task and completes the remaining playlist'
     $calls = [IO.File]::ReadAllLines($case.Log)
     Assert-Stable (@($calls | Where-Object { $_ -like "DOWNLOAD|*stability-001*|START=$offset" }).Count -eq 1) 'resume starts at saved byte offset instead of zero'
-    Assert-Stable (@(Get-ChildItem -LiteralPath $case.Destination -File -Filter '*.mkv').Count -eq 2) 'resume publishes exactly one final file per video'
+    $published = @(Get-ChildItem -LiteralPath $case.Destination -File -Filter '*.mkv' -Recurse)
+    $outputPaths = @($done.items | ForEach-Object { $_.assets } | Where-Object { $_.type -eq 'video' -and $_.status -eq 'completed' } | ForEach-Object path)
+    Assert-Stable ($published.Count -eq 2 -and $outputPaths.Count -eq 2 -and @($published | Where-Object { $_.FullName -notin $outputPaths }).Count -eq 0) 'resume publishes exactly one final file per video in the playlist folder'
 
     $case = New-StableCase 'automatic-reconnect' 'network-once'
     $process = Start-StableWorker $case
@@ -148,8 +150,12 @@ try {
     [void](Write-LingoJson $changedFixture $fixture)
     $env:LINGO_STABILITY_FIXTURE = $changedFixture
     Remove-Item -LiteralPath $case.Control
-    $process = Start-StableWorker $case; $done = Finish-StableWorker $case $process
-    Assert-Stable ($done.status -eq 'completed' -and $done.items[0].assets[0].recoveryMessage -and [IO.File]::Exists($originalPart.FullName) -and (Get-Item -LiteralPath $originalPart.FullName).Length -eq $originalBytes) 'changed known media metadata restarts only the current asset and preserves its previous checkpoint'
+    $process = Start-StableWorker $case
+    [void](Wait-StableStatus $case 'progress' $process)
+    $preserved = [IO.File]::Exists($originalPart.FullName) -and (Get-Item -LiteralPath $originalPart.FullName).Length -eq $originalBytes
+    $done = Finish-StableWorker $case $process
+    Assert-Stable ($preserved -and $done.status -eq 'completed' -and $done.items[0].assets[0].recoveryMessage) 'changed metadata preserves the previous checkpoint while the replacement is in progress'
+    Assert-Stable (-not [IO.File]::Exists($originalPart.FullName)) 'successful replacement cleans up the obsolete checkpoint'
     Assert-Stable (@([IO.File]::ReadAllLines($case.Log) | Where-Object { $_ -like 'DOWNLOAD|*|video|video-720|START=0' }).Count -eq 2) 'incompatible byte checkpoint is never appended to a changed resource'
     $env:LINGO_STABILITY_FIXTURE = Join-Path $PSScriptRoot 'fixtures\acceptance-media.json'
     Write-Host "Download stability acceptance passed: $script:count assertions."

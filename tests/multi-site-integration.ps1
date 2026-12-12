@@ -117,7 +117,7 @@ try {
  $env:LINGOSAVE_MULTI_BASE_EXE=$baseExe;$env:LINGOSAVE_FAKE_RESOURCE_FIXTURE=Join-Path $PSScriptRoot 'fixtures\acceptance-media.json';$env:LINGOSAVE_FAKE_RESOURCE_LOG=Join-Path $testRoot 'calls.log'
  Start-TestService
  $supported=(Invoke-TestApi 'GET' '/api/cookies').Json
- Assert-ServerTest (@($supported.supportedSites).Count-eq 16-and@($supported.sites.PSObject.Properties).Count-eq 16) 'real API publishes all site names and per-provider credential states'
+ Assert-ServerTest (@($supported.supportedSites).Count-eq 19-and@($supported.sites.PSObject.Properties).Count-eq 19) 'real API publishes all site names and per-provider credential states'
  $urls=@('https://vimeo.com/76979871','https://www.dailymotion.com/video/x84sh87','https://www.ted.com/talks/test','https://x.com/i/status/123456','https://www.facebook.com/watch/?v=123','https://www.instagram.com/reel/test/','https://www.tiktok.com/@test/video/123456','https://www.douyin.com/video/123456','https://www.xiaohongshu.com/explore/123456','https://www.acfun.cn/v/ac123456','https://tv.cctv.com/2026/11/03/VIDEtest.shtml')
  $preview=Invoke-TestApi 'POST' '/api/preview' @{urls=$urls}
  Assert-ServerTest ($preview.Code-eq 202) 'all eleven new providers enter the async preview API'

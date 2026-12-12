@@ -106,7 +106,9 @@ public static class BiliFixture {
     $selection=@{}; $selection['https://www.bilibili.com/video/BVfixture/']=@{ mediaId='BVfixture'; audioFormatIds=@(); subtitleTracks=@(@{rawKey='fr';source='provided'},@{rawKey='fr';source='auto'}); explicitSubtitles=$true; explicitAudio=$true }
     $subsCase=New-Case 'two-subtitles' (Join-Path $testRoot 'subs') $false $true @('fr') $selection
     $subsStatus=Finish-Case $subsCase (Start-Case $subsCase)
-    $files=@(Get-ChildItem -LiteralPath $subsCase.Destination -File)
+    $grouped=$subsStatus.items[0].groupedDirectory
+    Assert-Resource ($grouped -and [IO.Path]::GetDirectoryName($grouped) -eq $subsCase.Destination) 'two subtitle outputs share the reserved single-video folder'
+    $files=@(Get-ChildItem -LiteralPath $grouped -File)
     Assert-Resource ($subsStatus.completed -eq 1 -and $files.Count -eq 2 -and @($files.Name | Where-Object { $_ -notin @('Lesson.fr.srt','Lesson.fr (2).srt') }).Count -eq 0) 'real yt-dlp saves inline and URL subtitles as title.fr.srt with collision numbering'
     $contents=@($files | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join '|'
     Assert-Resource ($contents.Contains('Provided French') -and $contents.Contains('Automatic French')) 'same-language provided and automatic subtitle tracks retain different real contents'

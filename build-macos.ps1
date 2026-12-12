@@ -26,7 +26,7 @@ try {
             'resource-planner.ps1','download-worker.ps1','preview-worker.ps1','inspection-worker.ps1',
             'media-cache.ps1','media-normalization.ps1','media-inspection.ps1','subtitle-document.ps1',
             'index.html','app.js','styles.css','batch.js','library.js',
-            'assets/icons/lingosave-app.png','assets/icons/lingosave-app-v2.ico'
+            'assets/icons/lingosave-exe-256-preview.png'
         )
         foreach ($file in $files) { Add-PackageBytes "$resource/$file" ([IO.File]::ReadAllBytes((Join-Path $root $file))) }
         $plugins = 'tools/yt-dlp-plugins/lingosave/yt_dlp_plugins/extractor'

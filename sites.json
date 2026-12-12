@@ -147,5 +147,30 @@
       "cctv.com",
       "cntv.cn"
     ]
+  },
+  {
+    "id": "soundcloud",
+    "label": "SoundCloud",
+    "domains": [
+      "soundcloud.com",
+      "snd.sc"
+    ],
+    "mediaType": "audio"
+  },
+  {
+    "id": "bandcamp",
+    "label": "Bandcamp",
+    "domains": [
+      "bandcamp.com"
+    ],
+    "mediaType": "audio"
+  },
+  {
+    "id": "mixcloud",
+    "label": "Mixcloud",
+    "domains": [
+      "mixcloud.com"
+    ],
+    "mediaType": "audio"
   }
 ]

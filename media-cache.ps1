@@ -1,7 +1,7 @@
 ﻿function Get-LingoMetadataPath {
     param([string]$StoreRoot, [string]$Url, [string]$CookieRevision='', [ValidateSet('single','flat','source')][string]$Mode='single')
-    # Invalidate Radio France metadata saved before episode links were resolved across selection pages.
-    $schema = if (([Uri]$Url).DnsSafeHost -match '(^|\.)radiofrance\.fr$') { '|rf-selection-v4' } else { '' }
+    # Older cached entries may contain unavailable Radio France streams.
+    $schema = if (([Uri]$Url).DnsSafeHost -match '(^|\.)radiofrance\.fr$') { '|rf-recovery-v5' } else { '' }
     $sha=[Security.Cryptography.SHA256]::Create()
     try { $key=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Url+'|'+$CookieRevision+'|'+$Mode+$schema)))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
     return Join-Path (Join-Path $StoreRoot 'metadata-cache') ($key+'.json')
@@ -53,4 +53,24 @@ function Save-LingoMetadataCache {
     $envelope=@{version=1;url=$Url;cookieRevision=$CookieRevision;fetchedAt=$FetchedAt;complete=[bool]$Complete;info=$Info}
     [void](Write-LingoJson -Path $Path -Value $envelope -Depth 60)
     return $envelope
+}
+
+function Remove-LingoStaleMetadata {
+    param([string]$StoreRoot)
+    $root = [IO.DirectoryInfo]::new((Join-Path $StoreRoot 'metadata-cache'))
+    if (-not $root.Exists -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    # Cache freshness is five minutes. Keep a day of grace and bound work per sweep.
+    $cutoff = [DateTime]::UtcNow.AddDays(-1)
+    $remaining = 128
+    try {
+        foreach ($file in $root.EnumerateFiles('*.json')) {
+            if ($file.Name -cnotmatch '\A[0-9a-f]{64}\.json\z' -or $file.LastWriteTimeUtc -ge $cutoff -or
+                ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            try {
+                $file.Refresh()
+                if ($file.Exists -and $file.LastWriteTimeUtc -lt $cutoff) { $file.Delete() }
+            } catch { continue }
+            if ((--$remaining) -eq 0) { break }
+        }
+    } catch { return }
 }

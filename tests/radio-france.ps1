@@ -130,6 +130,7 @@ try {
  Copy-Item -LiteralPath (Join-Path $projectRoot 'tools\yt-dlp.exe') -Destination $fakePath
  $pluginRoot=Join-Path $testRoot 'yt-dlp-plugins\radio\yt_dlp_plugins\extractor';[void][IO.Directory]::CreateDirectory($pluginRoot)
  Copy-Item -LiteralPath (Join-Path $projectRoot 'tools\yt-dlp-plugins\lingosave\yt_dlp_plugins\extractor\lingosave_radiofrance.py') -Destination $pluginRoot
+ Copy-Item -LiteralPath (Join-Path $projectRoot 'tools\yt-dlp-plugins\lingosave\yt_dlp_plugins\extractor\_radio_archive.py') -Destination $pluginRoot
  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'RadioFranceFixture.py') -Destination (Join-Path $pluginRoot 'z_radio_fixture.py')
  $source=Join-Path $testRoot 'source';[void][IO.Directory]::CreateDirectory($source)
  & 'E:\ffmpeg\bin\ffmpeg.exe' -hide_banner -loglevel error -f lavfi -i 'sine=frequency=440:duration=1.2' -c:a libmp3lame -y (Join-Path $source 'audio.mp3')
@@ -238,6 +239,10 @@ try {
  $data.pages[$selectionEpisode1]=$data.pages[$selection]
  $data.pages[$selectionEpisode2]=$data.pages[$selectionPage2]
  $data.json['https://www.radiofrance.fr/transistor/aod/selection-episode-3']=@{sources=@(@{url=$mediaUrl;preset='hifi'});hasTranscript=$false}
+ $stale=$show+'/programme-100007'
+ $obsolete='https://media.radiofrance-podcast.net/podcast09/removed.mp3'
+ $data.media=@{$obsolete=$mediaUrl.Replace('/audio.mp3','/gone.mp3');$rssAddress=$mediaUrl}
+ $data.pages[$stale]='<script type="application/ld+json">{"@type":"AudioObject","contentUrl":"'+$obsolete+'"}</script>'+$data.pages[$replayWithoutAod]
  $fixturePath=Join-Path $testRoot 'pages.json';Write-TestJson $fixturePath $data
  $env:LINGOSAVE_RADIO_TEST_PAGES=$fixturePath;$env:LINGOSAVE_DATA_DIR=$dataRoot;$env:LINGOSAVE_YTDLP_PATH=$fakePath;$env:LINGOSAVE_FFMPEG_DIR='E:\ffmpeg\bin'
  $raw=& $fakePath --no-config --no-colors --no-warnings --flat-playlist --playlist-end 1 --simulate --dump-single-json $series 2>(Join-Path $testRoot 'parser.log')
@@ -251,7 +256,7 @@ try {
  foreach ($case in @(
      @{url=$expired;message='Radio France 已将本集标为不可用，目前无法下载。'},
      @{url=$noSource;message='Radio France 目前未提供本集音源，节目可能尚未发布或已下架。'},
-     @{url=$ambiguous;message='Radio France 已将本集标为不可用，目前无法下载。'}
+     @{url=$ambiguous;message='未找到可核实的同集音频，官方重播和历史快照均未提供可用结果。'}
  )) {
      $errorLog=Join-Path $testRoot 'unavailable.log'
      $oldPreference=$ErrorActionPreference
@@ -273,6 +278,10 @@ try {
  $plan=New-LingoResourcePlan -Info ([pscustomobject]@{id='episode-1';title='Radio';lingosave_audio_only=$true;formats=@(@{format_id='radio-audio';url=$mediaUrl;ext='mp3';vcodec='none';acodec='mp3';language='fr'})}) -SourceUrl $single -Config @{parts=@{video=$true;audio=$true;subtitles=$true};audioLanguages=@('de');sourceSelections=$selectionMap}
  Assert-ServerTest (@($plan.assets).Count-eq 1-and$plan.assets[0].type-eq'audio'-and@($plan.issues | Where-Object type -ne 'subtitle').Count-eq 0 -and -not $plan.fallbackVideo) 'default radio audio is retained when a requested transcript is unavailable'
  Start-TestService
+ $repairJob=Invoke-TestApi 'POST' '/api/jobs' @{urls=@($stale);parts=@{video=$false;audio=$true;subtitles=$false};audioOutputFormats=@('mp3');path=$mediaRoot}
+ $repair=Wait-TestJob $repairJob.Json.job.id @('completed','failed','partial') 45
+ if ($repair.status -ne 'completed') { Write-Host ($repair | ConvertTo-Json -Depth 12) }
+ Assert-ServerTest ($repair.status -eq 'completed' -and $repair.items[0].recoveryMessage -like '*RSS*' -and [IO.File]::Exists($repair.items[0].assets[0].path)) 'HTTP 404 on the original media is recovered from a matching RSS rebroadcast in the same job'
  $curatedPick=@{};$curatedPick[$selectionPage2]=@('selection-episode-3')
  $curatedJob=Invoke-TestApi 'POST' '/api/jobs' @{urls=@($selectionPage2);parts=@{video=$false;audio=$true;subtitles=$false};path=$mediaRoot;selectedVideos=$curatedPick}
  Assert-ServerTest ($curatedJob.Code-eq 202) 'download API accepts a selected episode from page two'

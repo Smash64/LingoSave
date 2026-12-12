@@ -125,6 +125,15 @@ try {
     Write-TestJson (Join-Path $jobsRoot "$partialId.config.json") $partialConfig
 
     Start-TestService
+    foreach ($assetPath in @('/', '/batch.js', '/assets/icons/lingosave-exe-256-preview.png')) {
+        $address = "http://127.0.0.1:$script:testPort$assetPath"
+        $asset = Invoke-WebRequest -Uri $address -UseBasicParsing
+        $etag = $asset.Headers['ETag']
+        Assert-ServerTest ($asset.StatusCode -eq 200 -and $etag -and $asset.Headers['Cache-Control'] -match 'no-cache') "static response revalidates $assetPath"
+        try { $response = Invoke-WebRequest -Uri $address -Headers @{'If-None-Match'=$etag} -UseBasicParsing }
+        catch { $response = $_.Exception.Response }
+        Assert-ServerTest ([int]$response.StatusCode -eq 304) "unchanged static response sends no body for $assetPath"
+    }
     $archive = (Invoke-TestApi 'GET' '/api/archive').Json.archives | Where-Object id -EQ $partialId
     Assert-ServerTest ($archive.total -eq 2 -and $archive.missing -eq 1 -and $archive.repairable -and $archive.items[0].assets[0].exists) 'archive displays committed output, missing subtitle and repair option'
     [IO.File]::WriteAllText($completePath, '', [Text.Encoding]::ASCII)

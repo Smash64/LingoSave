@@ -1,4 +1,5 @@
 ﻿. (Join-Path $PSScriptRoot 'media-normalization.ps1')
+if (-not $script:SitesByDomain) { . (Join-Path $PSScriptRoot 'site-catalog.ps1') }
 
 function Get-LingoField {
     param($Object, [string]$Name, $Default = $null)
@@ -112,8 +113,9 @@ function New-LingoResourcePlan {
     $wantAudio = [bool](Get-LingoField $parts 'audio' $true)
     $wantSubtitles = [bool](Get-LingoField $parts 'subtitles' $true)
     if (-not ($wantVideo -or $wantAudio -or $wantSubtitles)) { throw '至少需要选择视频、音轨或字幕之一。' }
-    $isRadioFrance = ([Uri]$SourceUrl).DnsSafeHost -match '(^|\.)radiofrance\.fr$'
-    $isRadio = [bool](Get-LingoField $Info 'lingosave_audio_only' $false) -or $isRadioFrance
+    $provider = try { Get-LingoSiteForUrl $SourceUrl } catch { $null }
+    $isRadioFrance = $provider.id -eq 'radiofrance'
+    $isRadio = [bool](Get-LingoField $Info 'lingosave_audio_only' $false) -or $provider.mediaType -eq 'audio'
     if ($isRadio -and ($wantVideo -or $wantAudio)) {
         # Spoken radio programmes have audio only, regardless of the video defaults.
         $wantVideo = $false

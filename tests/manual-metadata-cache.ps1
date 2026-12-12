@@ -7,6 +7,15 @@ $inspections = Join-Path $testRoot 'inspections'
 [void][IO.Directory]::CreateDirectory($inspections)
 $worker = $null
 try {
+    $dir = [IO.Directory]::CreateDirectory((Join-Path $testRoot 'metadata-cache'))
+    $stale = Join-Path $dir.FullName (('a' * 64) + '.json')
+    $recent = Join-Path $dir.FullName (('b' * 64) + '.json')
+    $other = Join-Path $dir.FullName 'other.json'
+    foreach ($path in @($stale,$recent,$other)) { [IO.File]::WriteAllText($path, '{}') }
+    foreach ($path in @($stale,$other)) { [IO.File]::SetLastWriteTimeUtc($path,[DateTime]::UtcNow.AddDays(-2)) }
+    Remove-LingoStaleMetadata $testRoot
+    if ([IO.File]::Exists($stale) -or -not [IO.File]::Exists($recent) -or -not [IO.File]::Exists($other)) { throw 'Unsafe metadata cleanup' }
+    Write-Host 'PASS only expired metadata with an exact cache key is removed'
     $id = [guid]::NewGuid().ToString('N')
     $url = 'https://www.arte.tv/zh/videos/sample-001/'
     $statusPath = Join-Path $inspections ($id + '.status.json')

@@ -71,6 +71,8 @@ export async function runFrontendTests(rootPath) {
   document.body = document.querySelector('body');
   document.createElement = (tag) => new Element(tag);
   document.execCommand = () => true;
+  Element.prototype.showModal = function () { this.open = true; };
+  Element.prototype.close = function (value) { this.returnValue = value; return this.dispatchEvent({ type: 'close' }); };
   const calls = [];
   const copied = [];
   const intervals = [];
@@ -644,6 +646,18 @@ export async function runFrontendTests(rootPath) {
     const choices = document.querySelectorAll('.video-choice input');
     choices[2].checked = false;
     await choices[2].dispatchEvent({ type: 'change' });
+    for (const action of ['取消', '重新下载', '跳过重复项']) {
+      const payload = { urls: [topicUrl], selectedVideos: { [topicUrl]: ['kept', 'unseen'] }, sourceSelections: {} };
+      const decision = context.window.lingoLibrary.confirmDownload(payload);
+      await new Promise(resolve => setImmediate(resolve));
+      const dialog = document.querySelector('.duplicate-dialog');
+      assert.ok(dialog.open && dialog.textContent.includes('Archived episode'));
+      const button = dialog.querySelectorAll('button').find(el => el.textContent === action);
+      await button.dispatchEvent({type: 'click'});
+      assert.equal(await decision, action !== '取消');
+      assert.deepEqual([...payload.selectedVideos[topicUrl]], action === '跳过重复项' ? ['unseen'] : ['kept', 'unseen']);
+      assert.ok(!dialog.parentElement);
+    }
     await document.querySelector('#choose-unarchived').dispatchEvent({ type: 'click' });
     assert.deepEqual(choices.map((input) => input.checked), [false, true, false], 'filtering archived items must keep the user’s unchecked episodes');
     assert.deepEqual(JSON.parse(JSON.stringify(run('chosenPreviewSources().selectedVideos'))), { [topicUrl]: ['unseen'] });

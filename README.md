@@ -1,6 +1,8 @@
-# LingoSave 语影（Windows）
+# LingoSave 语影
 
-LingoSave 是本机视频下载客户端。支持一次粘贴多个网站的视频和 Radio France 播客链接；播放列表按整份列表下载，预览只显示前 20 项。请只保存有权下载的内容。
+LingoSave 支持批量保存视频、播客、独立音轨和字幕。粘贴多条链接后可选择播放列表中的分集，默认全选。请只保存有权下载的内容。
+
+Windows 使用桌面启动器。Apple 芯片 Mac 可使用预览版，构建前请参阅 [Mac 安装说明](macos/安装说明.txt)，在 PowerShell 7.6 中运行 `./build-macos.ps1`。Mac 版的运行依赖需单独安装。
 
 ## 启动
 
@@ -8,7 +10,7 @@ For a fresh Git clone, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -F
 
 双击本目录的 `LingoSave.exe`。启动器会运行隐藏的 PowerShell 服务，并在 Edge 应用窗口中打开界面。关闭窗口后，托盘服务会继续处理下载；从托盘可重新打开界面或退出。若没有 Edge，启动器依次尝试 Chrome 和系统默认浏览器。
 
-整个项目目录须一起保留，包括 `run.ps1`、`server.ps1`、下载与解析工作脚本、`state-io.ps1`、`history-store.ps1`、`credential-store.ps1`、`site-catalog.ps1`、`sites.json`、`resource-coordinator.ps1`、`resource-pipeline.ps1`、`media-cache.ps1`、`media-normalization.ps1`、`playlist-folders.ps1`、`transfer-slots.ps1`、网页文件和 `tools` 目录。目前没有安装包。首次打开时请稍等本机服务启动；若端口 8765 已占用，启动器会选择其他本机端口。
+整个项目目录须一起保留，包括 `run.ps1`、`server.ps1`、下载与解析工作脚本、`state-io.ps1`、`history-store.ps1`、`credential-store.ps1`、`site-catalog.ps1`、`sites.json`、`resource-coordinator.ps1`、`resource-pipeline.ps1`、`media-cache.ps1`、`media-normalization.ps1`、`playlist-folders.ps1`、`transfer-slots.ps1`、网页文件和 `tools` 目录。首次打开时请稍等本机服务启动；若端口 8765 已占用，启动器会选择其他本机端口。
 
 也可在本目录手动启动：
 
@@ -55,7 +57,7 @@ Bilibili 解析会主动查询外挂字幕；弹幕 XML 不作为外挂字幕列
 - 项目自带 `tools\yt-dlp.exe` 和 `tools\deno\deno.exe`。
 - FFmpeg 优先从 `tools\ffmpeg\bin` 查找，其次是 `LINGOSAVE_FFMPEG_DIR` 指定的目录、系统 `PATH`，最后尝试 `E:\ffmpeg\bin`。ffprobe 同样必须可用。访问 `/api/health` 可查看实际路径与错误。
 - 下载服务使用 Windows PowerShell 5.1；系统目录选择窗口需要 STA，`run.ps1` 会处理。
-- 正式图标来自 `assets\icons\lingosave-03-brand.png`，保留原文件；`prepare-app-icon.ps1` 缩减外侧透明留白，生成界面 PNG 和 16、20、24、32、40、48、64、80、96、128、192、256 像素的 ICO。EXE 内嵌 `lingosave-app.ico`，窗口、任务栏、托盘及 favicon 使用同内容的 `lingosave-app-v2.ico`。桌面启动器按屏幕 DPI 加载原生图标，并给浏览器承载的窗口设置独立的 LingoSave 任务栏标识及重新启动信息。
+- 正式图标来自 `assets\icons\lingosave-03-brand.png`，保留原文件；`prepare-app-icon.ps1` 缩减外侧透明留白，生成界面 PNG 和 16、20、24、32、40、48、64、80、96、128、192、256 像素的 ICO。EXE 内嵌 `lingosave-app.ico`，窗口、任务栏和托盘使用同内容的 `lingosave-app-v2.ico`。网页标志和 favicon 共用 256 像素 PNG。桌面启动器按屏幕 DPI 加载原生图标，并给浏览器承载的窗口设置独立的 LingoSave 任务栏标识及重新启动信息。
 - 如需重新生成图标及编译，先从托盘退出，再依次运行 `& "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\assets\icons\prepare-app-icon.ps1`、`& "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\build-desktop.ps1`、`& "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\desktop\refresh-icons.ps1`。使用 Windows 自带的 .NET Framework C# 编译器，不需要 .NET SDK。
 
 ## 检查
@@ -104,19 +106,32 @@ Bilibili 解析会主动查询外挂字幕；弹幕 XML 不作为外挂字幕列
 
 `playlist-folders.ps1` 检查真实目录创建、标题清理、同名编号、目录映射复用和跨进程分配；`playlist-folder-integration.ps1` 通过隔离 API、协调器和下载器验证播放列表的三类产物、共享视频、暂停继续，以及清除任务后从失败历史恢复到原文件夹。这些检查不访问用户下载或外部站点。
 
+## 资源占用和缓存
+
+- 网页静态文件通过 ETag 校验更新，服务接口不使用浏览器持久缓存。下载任务没有变化时，网页复用现有列表。
+- 已确定的独立音轨可以直接复用格式信息。需要合并视频和音频或计算格式表达式时仍交给 yt-dlp。
+- 解析缓存通常有效 5 分钟。服务在空闲时最多每 6 小时清理 128 个超过 24 小时的旧元数据缓存文件。清理范围限于数据目录下 metadata-cache 中以 64 位十六进制摘要命名的 JSON 文件，不涉及下载目录、断点、历史记录或订阅。
+
 ## Radio France 播客
 
-支持 `radiofrance.fr` 的播客单集和系列（France Culture、France Inter、France Info、France Musique、FIP、Mouv）。粘贴链接即可解析，系列会展开所有分集，自动在保存目录下创建系列标题文件夹，并按分集标题保存为 MP3，例如 `Épisode 1_5 · La veillée.mp3`。保留网站给出的分集编号；同名文件照常编号避免覆盖。
+支持 `radiofrance.fr` 的播客单集和系列（France Culture、France Inter、France Info、France Musique、FIP、Mouv）。粘贴链接即可解析，系列会展开所有分集，自动在保存目录下创建系列标题文件夹，并按分集标题保存。默认保留原始音频，也可以选择 MP3、AAC 或 M4A。保留网站给出的分集编号；同名文件照常编号避免覆盖。
 
 广播节目自动识别为音频，无需取消默认的视频与字幕选项；单独请求不存在的字幕会跳过，不会额外下载音频。支持现有并行、进度、暂停继续、失败记录和重试。音频下载完成后可通过文件夹按钮定位文件。
 
 站点适配通过 `tools/yt-dlp-plugins/lingosave` 加载，必须与 `tools/yt-dlp.exe` 一起保留。兼容网页结构化音频及官方播放器 AOD 接口；使用公开页面中的标题和分集信息，解析网页数据时不执行网页 JavaScript。网站尚未提供音源或限制下载时，任务显示原因，可稍后重试。
 
-验收：在 Windows PowerShell 5.1 中运行 `tests/radio-france.ps1`，通过独立服务、真实 yt-dlp/FFmpeg 和 localhost MP3 检查系列、播放器音源、文件命名及仅音频输出，不下载用户节目。
+### 过期节目
+
+1. 正常节目使用当前公开页面或官方播放器。音源缺失时先查官方 RSS，通过节目 ID、单集链接或标题与长简介等信息匹配。候选不唯一时不猜测。
+2. 若单集已过期、页面返回 404 或 410，且官方渠道没找到匹配音频，程序会向 Internet Archive 查询该集的公开网址。先检查最近快照，必要时再找较早版本。优先使用快照里仍可播放的原站音频。如果原音频也已失效，会尝试查询该音频的公开快照。
+3. 快照查询不附带用户 Cookie、页面查询参数或本地文件路径。只接受地址匹配、音源唯一的页面，核对可用的节目 ID、标题、时长，探测音频文件头。共享系列页面不能单独证明分集身份。未收录、音频不可播放或核验不通过时可能仍无法下载。
+4. 下载过程中音频返回 404 或 410 时，在原任务中重新解析，找到替代音源后最多自动切换一次。不同录音的断点分开保存。解析卡片和任务详情会提示恢复来源。
+
+在 Windows PowerShell 5.1 中运行 `tests/radio-france.ps1` 可验证系列、音频 404 后的官方重播、封面、转码和字幕。安装 Python 和 yt-dlp 后运行 `python tests/radio_archive.py` 可离线检查快照恢复与误匹配保护。
 
 ## 视频网站
 
-支持 YouTube、Bilibili、ARTE，以及新增的 Vimeo、Dailymotion、TED、X / Twitter、Facebook、Instagram、TikTok、抖音、小红书、AcFun、央视网；Radio France 继续支持播客。界面从服务读取平台名单和 Cookie 设置，支持常见分享短链接。播放列表的数量与展开能力取决于网站和提取器返回的信息。
+支持 YouTube、Bilibili、ARTE，以及新增的 Vimeo、Dailymotion、TED、X / Twitter、Facebook、Instagram、TikTok、抖音、小红书、AcFun、央视网；另支持 Radio France、INA Podcasts、SoundCloud、Bandcamp 和 Mixcloud。音频平台会自动选择音轨，只有在请求字幕且未选音视频时才执行纯字幕任务。界面从服务读取平台名单和 Cookie 设置，支持常见分享短链接。播放列表的数量与展开能力取决于网站和提取器返回的信息。
 
 新平台沿用视频、独立音轨和字幕选择，英文语言名称排序，播放列表目录、并发下载、进度、暂停继续及失败历史。Vimeo、Dailymotion 等列表只有条目 ID 时，会恢复其视频页面链接，避免丢失分集。仅音轨或字幕时仍不会擅自保存完整视频。
 

@@ -3,8 +3,9 @@ import hashlib
 import re
 import urllib.parse
 
-from yt_dlp.utils import ExtractorError, clean_html, determine_ext, parse_duration, unified_strdate
+from yt_dlp.utils import ExtractorError, clean_html, parse_duration, unified_strdate
 
+from ._radio_archive import media_ext
 from .lingosave_radiofrance import LingoRadioFranceIE
 
 
@@ -18,14 +19,8 @@ class LingoRadioFranceFeedIE(LingoRadioFranceIE):
     def _rss_entry(self, item):
         enclosure = item.find('enclosure')
         address = enclosure.get('url') if enclosure is not None else None
-        if not address:
-            return None
-        parsed = urllib.parse.urlsplit(address)
-        if parsed.scheme != 'https' or parsed.netloc not in (
-                'proxycast.radiofrance.fr', 'media.radiofrance-podcast.net'):
-            return None
-        ext = determine_ext(address)
-        if ext not in ('mp3', 'm4a', 'aac'):
+        ext = media_ext(address)
+        if not ext:
             return None
         guid = (item.findtext('guid') or '').strip()
         if not guid:

@@ -74,14 +74,20 @@ function Get-LingoCookieRevisionForUrl {
     return [string](Get-LingoField $config.cookieRevisions $site '')
 }
 function Get-LingoDownloadInfoPath {
-    param([string]$Url,[string]$CookieFile,[string]$Directory,[switch]$Refresh)
-    $info=Get-InspectionInfo -Url $Url -CookieFile $CookieFile -NoPlaylist -Force:$Refresh
+    param([string]$Url,[string]$CookieFile,[string]$Directory,[switch]$Refresh,[switch]$RecoverRadio)
+    $info=Get-InspectionInfo -Url $Url -CookieFile $CookieFile -NoPlaylist -Force:$Refresh -RecoverRadio:$RecoverRadio
     if ([string]$info.id -cne [string]$script:currentItem.id) {throw '视频 ID 已变化，请重新解析；已保存的文件和断点保留。'}
     $path = Join-Path $Directory 'source.download.json'
     if ([object]::ReferenceEquals($script:resolvedInfo, $info) -and $script:resolvedInfoPath -ceq $path -and [IO.File]::Exists($path)) {
         return $path
     }
     if ($script:resolvedInfoPath -cne $path) { $script:rawMediaProbes.Clear() }
+    $origin = switch ($info.lingosave_recovery) {
+        'rss' { '使用 Radio France 官方 RSS 中匹配的节目音频。' }
+        'snapshot-link' { '通过历史页面找到可播放的 Radio France 原站音频。' }
+        'snapshot-audio' { '使用 Internet Archive 保存的同集音频。' }
+    }
+    if ($origin) { Set-LingoObjectField $script:currentItem 'recoveryMessage' $origin }
     $script:resolvedInfo = $info
     $script:resolvedInfoPath = $null
     $script:selectedFormats.Clear()
@@ -102,6 +108,14 @@ function Get-LingoSelectedFormats {
     param([string]$Expression,[string]$InfoPath,[string]$CookieFile)
     $cached = $script:selectedFormats[$Expression]
     if ($cached) { return ,$cached }
+    # Explicit audio IDs are already resolved. Leave selectors, merged streams and fallback expressions to yt-dlp.
+    if ($Expression -cmatch '\A[A-Za-z0-9_-]+\z' -and $script:currentAsset.type -eq 'audio') {
+        $direct = Get-LingoSourceFormat -Info $script:resolvedInfo -FormatId $Expression
+        if ($direct.url -and $direct.vcodec -eq 'none' -and $direct.acodec -ne 'none') {
+            $script:selectedFormats[$Expression] = @($direct)
+            return ,@($direct)
+        }
+    }
     $arguments=(Get-BaseArguments $CookieFile)+@('--load-info-json',$InfoPath,'--no-playlist','--simulate','--dump-single-json','--no-write-subs','--no-write-auto-subs','--format',$Expression)
     $result=Invoke-LingoYtDlp -Arguments $arguments -Capture -Kind none
     if ($result.code -ne 0 -or -not $result.output.Trim()) {throw ('格式选择失败：'+$result.error)}
@@ -125,7 +139,12 @@ function Get-LingoSelectedFormats {
 }
 function Get-LingoRawDescriptor {
     param($Format)
-    return [ordered]@{id=[string]$Format.format_id;filesize=(Get-LingoField $Format 'filesize');width=(Get-LingoField $Format 'width');height=(Get-LingoField $Format 'height');vcodec=(Get-LingoField $Format 'vcodec');acodec=(Get-LingoField $Format 'acodec');ext=(Get-LingoField $Format 'ext')}
+    $descriptor = [ordered]@{id=[string]$Format.format_id;filesize=(Get-LingoField $Format 'filesize');width=(Get-LingoField $Format 'width');height=(Get-LingoField $Format 'height');vcodec=(Get-LingoField $Format 'vcodec');acodec=(Get-LingoField $Format 'acodec');ext=(Get-LingoField $Format 'ext')}
+    if ($Format.format_id -like 'radio-*' -and $Format.url) {
+        # Rebroadcasts can have identical codecs and different bytes. Never append to an older recording.
+        $descriptor.media = Get-ShortHash (([string]$Format.url -split '[?#]', 2)[0])
+    }
+    return $descriptor
 }
 function Assert-LingoRawMetadata {
     param([string]$FormatId,[string]$ExpectedSignature)
@@ -157,7 +176,7 @@ function Test-LingoRawMedia {
     }catch{return $false}
 }
 function Invoke-LingoCachedTransfer {
-    param([scriptblock]$BuildArguments,[string]$Url,[string]$CookieFile,[string]$Directory,[ref]$InfoPath)
+    param([scriptblock]$BuildArguments,[string]$Url,[string]$CookieFile,[string]$Directory,[ref]$InfoPath,[switch]$RetriedRadio)
     $attempt=0;$refreshCount=0
     while($true){
         Assert-LingoTransferAllowed -ControlPath $script:controlPath
@@ -170,6 +189,12 @@ function Invoke-LingoCachedTransfer {
         }finally{if($lease){Exit-LingoTransferSlot -Lease $lease}}
         if($result.code -eq 0){return $result}
         $expired=[string]$result.error -match '(?i)403|410|expired|signature|url.*expire'
+        $radioMissing = $script:currentAsset.type -eq 'audio' -and $result.error -match 'HTTP (?:Error )?(404|410)\b' -and (Get-UrlSite $Url) -eq 'radiofrance'
+        if ($radioMissing -and $RetriedRadio) { return $result }
+        if ($radioMissing) {
+            $InfoPath.Value = Get-LingoDownloadInfoPath -Url $Url -CookieFile $CookieFile -Directory $Directory -Refresh -RecoverRadio
+            return @{code=$result.code; error=$result.error; radioRefresh=$true}
+        }
         if($expired -and $refreshCount -lt 2){
             $refreshCount++
             $InfoPath.Value=Get-LingoDownloadInfoPath -Url $Url -CookieFile $CookieFile -Directory $Directory -Refresh
@@ -182,7 +207,7 @@ function Invoke-LingoCachedTransfer {
     }
 }
 function Get-LingoRawMedia {
-    param($Format,[string]$Url,[string]$CookieFile,[string]$ItemDirectory,[string]$LegacyDirectory,[ref]$InfoPath)
+    param($Format,[string]$Url,[string]$CookieFile,[string]$ItemDirectory,[string]$LegacyDirectory,[ref]$InfoPath,[switch]$RetriedRadio)
     $descriptor=Get-LingoRawDescriptor $Format
     $signature=Get-ShortHash (ConvertTo-Json -InputObject $descriptor -Depth 10 -Compress)
     $rawRoot=Join-Path (Join-Path $ItemDirectory 'raw') (Get-ShortHash ([string]$Format.format_id))
@@ -223,7 +248,16 @@ function Get-LingoRawMedia {
     [void]$script:rawMediaProbes.Remove($path)
     $formatId=[string]$Format.format_id
     $build={param($loadedPath) Assert-LingoRawMetadata -FormatId $formatId -ExpectedSignature $signature; (Get-BaseArguments $CookieFile)+@('--load-info-json',$loadedPath,'--no-playlist','--no-simulate','--continue','--part','--concurrent-fragments','4','--abort-on-unavailable-fragments','--fixup','never','--progress','--progress-template','download:__LINGO_PROGRESS__%(progress._percent_str)s|%(progress.speed)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.eta)s','--no-quiet','--no-write-subs','--no-write-auto-subs','--paths',$directory,'--output','media.%(ext)s','--format',$formatId)}.GetNewClosure()
-    $result=Invoke-LingoCachedTransfer -BuildArguments $build -Url $Url -CookieFile $CookieFile -Directory $ItemDirectory -InfoPath $InfoPath
+    $result=Invoke-LingoCachedTransfer -BuildArguments $build -Url $Url -CookieFile $CookieFile -Directory $ItemDirectory -InfoPath $InfoPath -RetriedRadio:$RetriedRadio
+    if ($result.radioRefresh -and -not $RetriedRadio) {
+        $replacement = Get-LingoSourceFormat -Info $script:resolvedInfo -FormatId $formatId
+        if (-not $replacement -and @($script:resolvedInfo.formats).Count -eq 1) {
+            $replacement = $script:resolvedInfo.formats[0]
+        }
+        if ($replacement.url -and $replacement.vcodec -eq 'none' -and $replacement.url -cne $Format.url) {
+            return Get-LingoRawMedia -Format $replacement -Url $Url -CookieFile $CookieFile -ItemDirectory $ItemDirectory -InfoPath $InfoPath -RetriedRadio
+        }
+    }
     if($result.code -ne 0){throw ('yt-dlp 退出代码 '+$result.code+'：'+$result.error)}
     $fresh=@(Get-LingoSourceFormat -Info $script:resolvedInfo -FormatId $formatId)
     if($fresh.Count -eq 1 -and (Get-ShortHash (ConvertTo-Json -InputObject (Get-LingoRawDescriptor $fresh[0]) -Depth 10 -Compress)) -cne $signature){throw '下载时资源信息发生变化，旧断点已保留；请重试当前资源。'}

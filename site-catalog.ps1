@@ -1,17 +1,20 @@
 ﻿# Shared supported-site registry for URL recognition, display names and credentials.
 $script:LingoSiteCatalog = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'sites.json')) | ConvertFrom-Json
 if (-not $script:LingoSiteCatalog.Count) { throw '网站配置为空。' }
-$siteKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$script:SitesById = @{}
+$script:SitesByDomain = @{}
 foreach ($definition in $script:LingoSiteCatalog) {
-    if ([string]$definition.id -notmatch '\A[a-z][a-z0-9-]{0,31}\z' -or -not $siteKeys.Add([string]$definition.id) -or -not $definition.label -or -not @($definition.domains).Count) { throw '网站配置无效。' }
+    if ([string]$definition.id -notmatch '\A[a-z][a-z0-9-]{0,31}\z' -or $script:SitesById.ContainsKey([string]$definition.id) -or -not $definition.label -or -not @($definition.domains).Count) { throw '网站配置无效。' }
+    $script:SitesById[$definition.id] = $definition
     foreach ($domain in $definition.domains) {
+        $script:SitesByDomain.Add($domain, $definition)
         if ($domain -notmatch '\A[a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z]{2,}\z') { throw '网站域名配置无效。' }
     }
 }
 function Get-LingoSites { return @($script:LingoSiteCatalog) }
 function Get-LingoSiteDefinition {
     param([string]$Id)
-    foreach ($site in $script:LingoSiteCatalog) { if ([string]$site.id -eq $Id) { return $site } }
+    if ($script:SitesById.ContainsKey($Id)) { return $script:SitesById[$Id] }
     throw '此网站未在支持列表中。'
 }
 function Get-LingoSiteForUrl {
@@ -19,13 +22,13 @@ function Get-LingoSiteForUrl {
     $uri = $null
     if ($Url.Length -gt 4096 -or $Url -match '[\r\n"<>]' -or -not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -notin @('http','https') -or $uri.UserInfo -or -not $uri.IsDefaultPort) { throw '请输入支持网站的普通 HTTP(S) 链接。' }
     $hostName = $uri.DnsSafeHost.ToLowerInvariant()
-    foreach ($site in $script:LingoSiteCatalog) {
-        foreach ($domain in $site.domains) {
-            if ($hostName -eq $domain -or $hostName.EndsWith('.'+$domain, [StringComparison]::Ordinal)) {
-                if ($site.pathPattern -and $uri.AbsolutePath -notmatch $site.pathPattern) { throw ([string]$site.pathHint) }
-                return $site
-            }
+    while ($hostName.Contains('.')) {
+        $site = $script:SitesByDomain[$hostName]
+        if ($site) {
+            if ($site.pathPattern -and $uri.AbsolutePath -notmatch $site.pathPattern) { throw ([string]$site.pathHint) }
+            return $site
         }
+        $hostName = $hostName.Substring($hostName.IndexOf('.') + 1)
     }
     throw '暂不支持此网站，请参考链接输入框下方的支持平台。'
 }
@@ -61,6 +64,12 @@ function Get-LingoSiteFailureHint {
         if ($Message -match 'Radio France (?:pagination format is unsupported|repeats the same pagination cursor)\.') {
             return 'Radio France 未返回有效的下一页，无法确认完整节目列表。'
         }
+        if ($Message -match 'Radio France archive lookup interrupted') {
+            return 'Radio France 暂无可用音源，历史快照查询未完成，请稍后重试。'
+        }
+        if ($Message -match 'Radio France archive has no verified audio') {
+            return '未找到可核实的同集音频，官方重播和历史快照均未提供可用结果。'
+        }
         if ($Message -match 'Radio France marks this episode as unavailable\.') {
             return 'Radio France 已将本集标为不可用，目前无法下载。'
         }
@@ -76,4 +85,14 @@ function Get-LingoSiteFailureHint {
     }
     if ($Message -match '(?i)Unsupported URL') { return "$label 未识别到可下载视频，请使用具体视频或支持的播放列表页面链接。" }
     return $null
+}
+# The portable Windows engine discovers its adjacent plugins automatically.
+# System yt-dlp (including Homebrew) needs the app's plugin directory explicitly.
+function Get-LingoPluginArguments {
+    param([string]$Engine)
+    $plugins = Join-Path $PSScriptRoot 'tools/yt-dlp-plugins'
+    if ([IO.Directory]::Exists($plugins) -and
+        -not [IO.Directory]::Exists((Join-Path (Split-Path -Parent $Engine) 'yt-dlp-plugins'))) {
+        return @('--plugin-dirs', $plugins)
+    }
 }

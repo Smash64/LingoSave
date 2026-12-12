@@ -10,6 +10,7 @@ $script:Root = $PSScriptRoot
 . (Join-Path $script:Root 'state-io.ps1')
 . (Join-Path $script:Root 'playlist-folders.ps1')
 . (Join-Path $script:Root 'history-store.ps1')
+. (Join-Path $script:Root 'media-cache.ps1')
 . (Join-Path $script:Root 'archive-store.ps1')
 . (Join-Path $script:Root 'transfer-slots.ps1')
 . (Join-Path $script:Root 'subscription-store.ps1')
@@ -164,10 +165,24 @@ function Send-Json {
     Send-Bytes -Context $Context -Bytes $bytes -ContentType 'application/json; charset=utf-8' -Code $Code
 }
 
+function Test-ResponseTag {
+    param($Context, [string]$ETag)
+    $tags = ([string]$Context.Request.Headers['If-None-Match']).Split(',')
+    foreach ($tag in $tags) {
+        $tag = $tag.Trim()
+        if ($tag.StartsWith('W/', [StringComparison]::Ordinal)) { $tag = $tag.Substring(2) }
+        if ($tag -ceq $ETag -or $tag -ceq '*') {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Send-Bytes {
-    param($Context, [byte[]]$Bytes, [string]$ContentType, [int]$Code = 200, [string]$ETag)
+    param($Context, [byte[]]$Bytes, [string]$ContentType, [int]$Code = 200, [string]$ETag, [switch]$Static)
     $reason = switch ($Code) { 200 { 'OK' } 202 { 'Accepted' } 304 { 'Not Modified' } 400 { 'Bad Request' } 403 { 'Forbidden' } 404 { 'Not Found' } 503 { 'Service Unavailable' } default { 'Internal Server Error' } }
-    $header = "HTTP/1.1 $Code $reason`r`nCache-Control: no-store`r`nConnection: close`r`n"
+    $cache = if ($Static) { 'private, no-cache' } else { 'no-store' }
+    $header = "HTTP/1.1 $Code $reason`r`nCache-Control: $cache`r`nConnection: close`r`n"
     if ($ETag) { $header += "ETag: $ETag`r`n" }
     if ($Code -ne 304) { $header += "Content-Type: $ContentType`r`nContent-Length: $($Bytes.Length)`r`n" }
     $header += "`r`n"
@@ -1061,14 +1076,9 @@ function Send-JobList {
         $script:JobListJson = [Text.Encoding]::UTF8.GetBytes($json)
         $script:JobListETag = '"' + [guid]::NewGuid().ToString('N') + '"'
     }
-    $tags = ([string]$Context.Request.Headers['If-None-Match']).Split(',')
-    foreach ($tag in $tags) {
-        $tag = $tag.Trim()
-        if ($tag.StartsWith('W/', [StringComparison]::Ordinal)) { $tag = $tag.Substring(2) }
-        if ($tag -ceq $script:JobListETag -or $tag -ceq '*') {
-            Send-Bytes -Context $Context -Code 304 -ETag $script:JobListETag
-            return
-        }
+    if (Test-ResponseTag $Context $script:JobListETag) {
+        Send-Bytes -Context $Context -Code 304 -ETag $script:JobListETag
+        return
     }
     Send-Bytes -Context $Context -Bytes $script:JobListJson -ContentType 'application/json; charset=utf-8' -ETag $script:JobListETag
 }
@@ -1139,14 +1149,29 @@ function Get-RemovalResult {
     return @{ removedIds = @($RemovedIds); retainedActive = @($jobs | Where-Object { $_.status -notin @('completed', 'partial', 'failed', 'cancelled') } | ForEach-Object { [string]$_.id }); removedCount = @($RemovedIds).Count; remainingCount = $jobs.Count; jobs = $jobs }
 }
 
+$script:StaticTypes = @{
+    'index.html' = 'text/html; charset=utf-8'
+    'styles.css' = 'text/css; charset=utf-8'
+    'app.js' = 'text/javascript; charset=utf-8'
+    'batch.js' = 'text/javascript; charset=utf-8'
+    'library.js' = 'text/javascript; charset=utf-8'
+    'assets/icons/lingosave-exe-256-preview.png' = 'image/png'
+    'assets/icons/lingosave-app.png' = 'image/png'
+    'assets/icons/lingosave-app-v2.ico' = 'image/x-icon'
+}
+
 function Serve-Static {
     param($Context, [string]$Name)
-    $types = @{ 'index.html' = 'text/html; charset=utf-8'; 'styles.css' = 'text/css; charset=utf-8'; 'app.js' = 'text/javascript; charset=utf-8'; 'batch.js' = 'text/javascript; charset=utf-8'; 'library.js' = 'text/javascript; charset=utf-8'; 'assets/icons/lingosave-app.png' = 'image/png'; 'assets/icons/lingosave-app-v2.ico' = 'image/x-icon' }
-    if (-not $types.ContainsKey($Name)) { Send-Json $Context @{ error = 'Not found' } 404; return }
-    $path = Join-Path $script:Root $Name
-    if (-not [System.IO.File]::Exists($path)) { Send-Json $Context @{ error = 'Not found' } 404; return }
-    $bytes = [System.IO.File]::ReadAllBytes($path)
-    Send-Bytes -Context $Context -Bytes $bytes -ContentType $types[$Name]
+    $type = $script:StaticTypes[$Name]
+    if (-not $type) { Send-Json $Context @{ error = 'Not found' } 404; return }
+    $file = [IO.FileInfo]::new((Join-Path $script:Root $Name))
+    if (-not $file.Exists) { Send-Json $Context @{ error = 'Not found' } 404; return }
+    $tag = '"{0:x}-{1:x}"' -f $file.LastWriteTimeUtc.Ticks, $file.Length
+    if (Test-ResponseTag $Context $tag) {
+        Send-Bytes -Context $Context -Code 304 -ETag $tag -Static
+        return
+    }
+    Send-Bytes -Context $Context -Bytes ([IO.File]::ReadAllBytes($file.FullName)) -ContentType $type -ETag $tag -Static
 }
 
 function Submit-LingoDownloadJob {
@@ -1617,7 +1642,7 @@ function Handle-Request {
             return
         }
     }
-    if ($request.HttpMethod -eq 'GET' -and $path -in @('/', '/index.html', '/styles.css', '/app.js', '/batch.js', '/library.js', '/assets/icons/lingosave-app.png', '/assets/icons/lingosave-app-v2.ico')) {
+    if ($request.HttpMethod -eq 'GET') {
         $name = if ($path -eq '/') { 'index.html' } else { $path.TrimStart('/') }
         Serve-Static $Context $name
         return
@@ -1697,6 +1722,7 @@ try {
     if (-not $script:Ready) { Write-Warning $script:HealthError }
     if (-not $script:Deno) { Write-Warning '未找到 Deno，YouTube 支持可能不完整。' }
     Initialize-LingoSubscriptions
+    $nextCacheSweep = [DateTime]::UtcNow
     while ($true) {
         if (-not (Test-LauncherAlive)) { break }
         if ([System.IO.File]::Exists($script:ShutdownPath)) { break }
@@ -1707,7 +1733,13 @@ try {
         Sync-LingoSubscriptions
         Sync-CurrentInspection
         Start-NextInspection
-        if (-not $listener.Server.Poll(120000, [System.Net.Sockets.SelectMode]::SelectRead)) { continue }
+        if (-not $listener.Server.Poll(120000, [System.Net.Sockets.SelectMode]::SelectRead)) {
+            if ([DateTime]::UtcNow -ge $nextCacheSweep) {
+                $nextCacheSweep = [DateTime]::UtcNow.AddHours(6)
+                Remove-LingoStaleMetadata -StoreRoot $script:DataRoot
+            }
+            continue
+        }
         $client = $listener.AcceptTcpClient()
         $context = $null
         try {

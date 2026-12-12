@@ -58,6 +58,7 @@ function Invoke-PreviewOne {
         $playlistOption = if ($singleBilibiliPart) { '--no-playlist' } else { '--yes-playlist' }
         $onError = if ($config.subscriptionScan) { '--abort-on-error' } else { '--no-abort-on-error' }
         $arguments = @('--no-config', '--dump-single-json', '--flat-playlist', $playlistOption, $onError, '--no-warnings', '--no-colors')
+        $arguments += @(Get-LingoPluginArguments $config.ytDlpPath)
         if ($config.denoPath) { $arguments += @('--js-runtimes', "deno:$($config.denoPath)") }
         $metadata = Get-LingoCookieMetadata -Site $site -StoreRoot $storeRoot
         if ($metadata) {
@@ -117,7 +118,7 @@ function Invoke-PreviewOne {
 
         }
         $audioOnly = (Get-LingoSiteDefinition -Id $site).mediaType -eq 'audio'
-        return @{ url = $Url; title = [string]$info.title; kind = $(if ($isPlaylist) { 'playlist' } elseif ($audioOnly) { 'audio' } else { 'video' }); mediaType = $(if ($audioOnly) { 'audio' } else { 'video' }); count = $count; countIsEstimate = $countIsEstimate; entries = @($entries.ToArray()); platform = (Get-PreviewPlatform $site) }
+        return @{ url = $Url; title = [string]$info.title; kind = $(if ($isPlaylist) { 'playlist' } elseif ($audioOnly) { 'audio' } else { 'video' }); mediaType = $(if ($audioOnly) { 'audio' } else { 'video' }); count = $count; countIsEstimate = $countIsEstimate; entries = @($entries.ToArray()); platform = (Get-PreviewPlatform $site); recovery = [string]$info.lingosave_recovery }
     } finally {
         if ($process) {
             Stop-Extractor $process

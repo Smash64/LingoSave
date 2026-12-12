@@ -9,12 +9,14 @@ from yt_dlp.networking.exceptions import HTTPError
 from yt_dlp.utils import (
     ExtractorError,
     clean_html,
-    determine_ext,
     extract_attributes,
     js_to_json,
     parse_duration,
     unified_strdate,
 )
+
+from ._radio_archive import Wayback, media_ext
+
 
 class LingoRadioFranceIE(InfoExtractor):
     IE_NAME = 'RadioFrance:LingoSave'
@@ -41,7 +43,7 @@ class LingoRadioFranceIE(InfoExtractor):
         return 'https://www.radiofrance.fr/transistor/aod/' + urllib.parse.quote(episode_id, safe='')
 
     def _transcript(self, episode_id, aod):
-        if not aod or aod.get('hasTranscript') is not True:
+        if not isinstance(aod, dict) or aod.get('hasTranscript') is not True:
             return {}
         return {'fr': [{
             'url': self._aod_url(episode_id) + '/transcript',
@@ -89,8 +91,6 @@ class LingoRadioFranceIE(InfoExtractor):
         props = episode.get('titleProps') or {}
         title = episode.get('title') or props.get('title')
         title_key = self._rss_text(title)
-        if not title_key:
-            return None
         summary = self._rss_text(episode.get('chapo') or episode.get('standFirst') or props.get('text'))
         page_url = urllib.parse.urlsplit(url)
         page_path = page_url.path.rstrip('/')
@@ -117,19 +117,15 @@ class LingoRadioFranceIE(InfoExtractor):
             return None
 
         original_id = episode.get('id')
-        duration = parse_duration(episode.get('duration'))
+        duration = parse_duration(str(episode.get('duration') or ''))
         exact, matches = {}, {}
         for item in feed.findall('./channel/item'):
             enclosure = item.find('enclosure')
             if enclosure is None:
                 continue
             address = enclosure.get('url') or ''
-            media_url = urllib.parse.urlsplit(address)
-            if (media_url.scheme != 'https' or media_url.netloc not in (
-                    'proxycast.radiofrance.fr', 'media.radiofrance-podcast.net')):
-                continue
-            ext = determine_ext(address)
-            if ext not in ('mp3', 'm4a', 'aac'):
+            ext = media_ext(address)
+            if not ext:
                 continue
             feed_id = (item.findtext('guid') or '').strip()
             rss_duration = parse_duration(item.findtext('{http://www.itunes.com/dtds/podcast-1.0.dtd}duration'))
@@ -139,7 +135,7 @@ class LingoRadioFranceIE(InfoExtractor):
                          and official_link.path.rstrip('/') == page_path)
             if (feed_id and feed_id == original_id) or same_link:
                 exact[address] = (item, feed_id, ext, rss_duration)
-            elif (title_key == self._rss_text(item.findtext('title'))
+            elif (title_key and title_key == self._rss_text(item.findtext('title'))
                     and len(summary) >= 45 and summary in self._rss_text(item.findtext('description'))
                     and (not duration or not rss_duration or abs(duration - rss_duration) <= 30)):
                 matches[address] = (item, feed_id, ext, rss_duration)
@@ -148,6 +144,9 @@ class LingoRadioFranceIE(InfoExtractor):
             return None
 
         address, (item, feed_id, ext, rss_duration) = next(iter(candidates.items()))
+        title = title or clean_html(item.findtext('title'))
+        if not title:
+            return None
         subtitles = {}
         if re.fullmatch(r'[0-9a-fA-F-]{36}', feed_id) and (
                 self.get_param('writesubtitles') or self.get_param('listsubtitles')):
@@ -155,27 +154,63 @@ class LingoRadioFranceIE(InfoExtractor):
                                       note='Checking the rebroadcast for an official transcript')
             subtitles = self._transcript(feed_id, aod)
         return {
-            'id': original_id or display_id, 'title': title.strip(), 'webpage_url': url,
+            'id': original_id or feed_id or display_id, 'lingosave_recovery': 'rss', 'title': title.strip(), 'webpage_url': url,
             'duration': rss_duration or duration, 'upload_date': unified_strdate(item.findtext('pubDate')),
             'thumbnails': thumbnails, 'subtitles': subtitles, 'lingosave_audio_only': True, 'language': 'fr',
             'formats': [{'format_id': 'radio-audio', 'url': address, 'vcodec': 'none',
                          'acodec': 'mp3' if ext == 'mp3' else 'aac', 'ext': ext, 'language': 'fr'}],
         }
 
-    def _episode_without_audio(self, webpage, url, display_id, episode, thumbnails):
+    def _episode_without_audio(self, webpage, url, display_id, episode, thumbnails, failed=None):
         expired = episode.get('isExpired') is True
         episode_id = episode.get('id')
-        props = episode.get('titleProps') or {}
+        title = episode.get('title') or (episode.get('titleProps') or {}).get('title')
+        # A retry may be for a stale AOD or RSS URL on a page with no JSON-LD.
+        # Only probe those candidates after an actual transfer error.
+        verify = Wayback() if not failed and self._configuration_arg('recover') else None
+
+        def usable(address):
+            return address != failed and (not verify or (media_ext(address) and verify.playable(address)))
+
         if not expired and episode_id:
             try:
-                return self._aod(url, episode_id, episode.get('title') or props.get('title'),
-                                 episode.get('duration'), thumbnails)
+                result = self._aod(url, episode_id, title, episode.get('duration'), thumbnails)
+                if failed or verify:
+                    result['formats'] = [f for f in result['formats'] if usable(f['url'])]
+                if result['formats']:
+                    return result
             except ExtractorError as error:
                 if not error.expected or error.msg != self._NO_AUDIO_MESSAGE:
                     raise
         replay = self._rss_replay(webpage, url, episode, display_id, thumbnails)
-        if replay:
+        if replay and usable(replay['formats'][0]['url']):
             return replay
+
+        # Never search a shared series URL as though it identified an individual episode.
+        page = self._episode_page_url(episode) if 'lingosave_episode=' in url else url
+        if page and re.search(r'-\d{6,}/?$', urllib.parse.urlsplit(page).path):
+            archive = verify or Wayback()
+            found = archive.lookup(self, page, episode, display_id, title, failed)
+            if found:
+                eid = episode_id or found['episode_id'] or display_id
+                subs = {}
+                if isinstance(eid, str) and re.fullmatch(r'[0-9a-fA-F-]{36}', eid) and (
+                        self.get_param('writesubtitles') or self.get_param('listsubtitles')):
+                    subs = self._transcript(eid, self._download_json(
+                        self._aod_url(eid), eid, fatal=False, note='Checking the original transcript'))
+                ext = found['ext']
+                return {
+                    'id': eid, 'title': title or found['title'], 'webpage_url': url,
+                    'duration': found['duration'] or parse_duration(str(episode.get('duration') or '')),
+                    'thumbnails': thumbnails, 'subtitles': subs, 'lingosave_audio_only': True,
+                    'language': 'fr', 'lingosave_recovery': found['source'],
+                    'lingosave_capture': found['stamp'],
+                    'formats': [{'format_id': 'radio-audio', 'url': found['address'], 'vcodec': 'none',
+                                 'ext': ext, 'acodec': 'mp3' if ext == 'mp3' else 'aac', 'language': 'fr'}],
+                }
+            if archive.interrupted:
+                raise ExtractorError('Radio France archive lookup interrupted.', expected=True)
+            raise ExtractorError('Radio France archive has no verified audio.', expected=True)
         raise ExtractorError(self._EXPIRED_MESSAGE if expired else self._NO_AUDIO_MESSAGE, expected=True)
 
     def _aod(self, url, episode_id, title, duration=None, thumbnails=None):
@@ -187,7 +222,10 @@ class LingoRadioFranceIE(InfoExtractor):
                 raise ExtractorError(self._NO_AUDIO_MESSAGE, expected=True) from None
             raise
         formats = []
-        for index, source in enumerate(data.get('sources') or []):
+        sources = data.get('sources') if isinstance(data, dict) else None
+        for index, source in enumerate(sources or []):
+            if not isinstance(source, dict):
+                continue
             address = source.get('url')
             if not isinstance(address, str) or not address.startswith(('https://', 'http://')):
                 continue
@@ -206,11 +244,14 @@ class LingoRadioFranceIE(InfoExtractor):
         audio = next((node for node in self._yield_json_ld(webpage, display_id)
                       for node in self._nodes(node)
                       if node.get('@type') == 'AudioObject' and node.get('contentUrl')), None)
-        if not audio:
+        if not audio or content.get('isExpired') is True:
             return self._episode_without_audio(webpage, url, display_id, content, thumbnails)
         audio_url = audio['contentUrl']
         if not isinstance(audio_url, str) or not audio_url.startswith(('https://', 'http://')):
-            raise ExtractorError('Radio France 返回的音频地址无效。', expected=True)
+            return self._episode_without_audio(webpage, url, display_id, content, thumbnails)
+        if self._configuration_arg('recover') and media_ext(audio_url) and not Wayback().playable(audio_url):
+            return self._episode_without_audio(webpage, url, display_id, content, thumbnails, failed=audio_url)
+        ext = media_ext(audio_url) or 'mp3'
         title = content.get('title') or audio.get('name') or self._og_search_title(webpage)
         title = title.strip()
         episode_id = content.get('id')
@@ -229,7 +270,7 @@ class LingoRadioFranceIE(InfoExtractor):
                 'upload_date': unified_strdate(audio.get('datePublished')),
                 'lingosave_audio_only': True, 'language': 'fr',
                 'formats': [{'format_id': 'radio-audio', 'url': audio_url,
-                             'vcodec': 'none', 'acodec': 'mp3', 'ext': 'mp3', 'language': 'fr'}]}
+                             'vcodec': 'none', 'acodec': 'mp3' if ext == 'mp3' else 'aac', 'ext': ext, 'language': 'fr'}]}
 
     @staticmethod
     def _with_query(url, **updates):
@@ -280,8 +321,14 @@ class LingoRadioFranceIE(InfoExtractor):
         requested = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('lingosave_episode', [None])[0]
         if not requested and display_id.startswith('selection-') and '/' not in display_id:
             url = self._with_query(url, p=None)
-        webpage = self._download_webpage(url, display_id)
-        content = self._content(webpage, display_id)
+        try:
+            webpage = self._download_webpage(url, display_id)
+        except ExtractorError as error:
+            if (requested or not re.search(r'-\d{6,}$', display_id)
+                    or not isinstance(error.cause, HTTPError) or error.cause.status not in (404, 410)):
+                raise
+            return self._episode_without_audio('', url, display_id, {'isExpired': True}, [])
+        content = self._content(webpage, display_id) or {}
         if not content.get('expressions'):
             return self._episode(webpage, url, display_id, content)
         if requested:
