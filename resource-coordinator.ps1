@@ -159,7 +159,7 @@ function Get-CoordinatorMetadata {
     $noPlaylist=$explicitBiliPart
     $args=[Collections.Generic.List[string]]::new()
     foreach($arg in @('--no-config','--no-colors','--newline','--socket-timeout','15','--retries','3','--extractor-retries','3','--dump-single-json','--simulate','--write-subs','--write-auto-subs','--flat-playlist','--ffmpeg-location',[string]$config.ffmpegDirectory)){[void]$args.Add($arg)}
-    foreach ($arg in (Get-LingoPluginArguments $config.ytDlpPath)) { [void]$args.Add($arg) }
+    foreach ($arg in (Get-LingoYtDlpPluginArguments $config.ytDlpPath)) { [void]$args.Add($arg) }
     if($config.denoPath){[void]$args.Add('--js-runtimes');[void]$args.Add("deno:$($config.denoPath)")}
     if($CookieFile){[void]$args.Add('--cookies');[void]$args.Add($CookieFile)}
     [void]$args.Add($(if($noPlaylist){'--no-playlist'}else{'--yes-playlist'}))

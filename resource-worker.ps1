@@ -33,7 +33,7 @@ $script:partialRoot = Join-Path ([string]$config.path) '.lingosave-partials'
 [void][System.IO.Directory]::CreateDirectory($script:partialRoot)
 $extraPaths = @([string]$config.ffmpegDirectory)
 if ($config.denoPath) { $extraPaths += (Split-Path -Parent ([string]$config.denoPath)) }
-$env:PATH = ($extraPaths -join ';') + ';' + $env:PATH
+$env:PATH = ($extraPaths -join [IO.Path]::PathSeparator) + [IO.Path]::PathSeparator + $env:PATH
 $env:PYTHONIOENCODING = 'utf-8'
 
 $script:nativeJobAvailable = $false
@@ -351,7 +351,7 @@ function Get-BaseArguments {
     param([string]$CookieFile)
     $arguments = [System.Collections.Generic.List[string]]::new()
     foreach ($arg in @('--no-config', '--no-colors', '--newline', '--windows-filenames', '--socket-timeout', '15', '--retries', '3', '--extractor-retries', '3', '--fragment-retries', '3', '--retry-sleep', 'http:exp=1:8', '--retry-sleep', 'fragment:exp=1:8', '--ffmpeg-location', [string]$config.ffmpegDirectory)) { [void]$arguments.Add($arg) }
-    foreach ($arg in (Get-LingoPluginArguments $config.ytDlpPath)) { [void]$arguments.Add($arg) }
+    foreach ($arg in (Get-LingoYtDlpPluginArguments $config.ytDlpPath)) { [void]$arguments.Add($arg) }
     if ($config.denoPath) { [void]$arguments.Add('--js-runtimes'); [void]$arguments.Add("deno:$($config.denoPath)") }
     if ($CookieFile) { [void]$arguments.Add('--cookies'); [void]$arguments.Add($CookieFile) }
     return ,$arguments.ToArray()

@@ -12,6 +12,19 @@ foreach ($definition in $script:LingoSiteCatalog) {
     }
 }
 function Get-LingoSites { return @($script:LingoSiteCatalog) }
+
+function Get-LingoYtDlpPluginArguments {
+    param([string]$Engine)
+    if ($Engine -and [IO.Path]::DirectorySeparatorChar -eq '\' -and [IO.Directory]::Exists((Join-Path (Split-Path -Parent $Engine) 'yt-dlp-plugins'))) { return }
+    # The portable engine finds these next to itself. A Homebrew engine lives outside the app.
+    $directory = Join-Path $PSScriptRoot 'tools/yt-dlp-plugins'
+    $extractor = Join-Path $directory 'lingosave/yt_dlp_plugins/extractor/lingosave_radiofrance.py'
+    if (-not [IO.File]::Exists($extractor)) {
+        throw '站点适配插件缺失，请重新安装完整的 LingoSave 应用包。'
+    }
+    return '--plugin-dirs', $directory
+}
+
 function Get-LingoSiteDefinition {
     param([string]$Id)
     if ($script:SitesById.ContainsKey($Id)) { return $script:SitesById[$Id] }
@@ -85,14 +98,4 @@ function Get-LingoSiteFailureHint {
     }
     if ($Message -match '(?i)Unsupported URL') { return "$label 未识别到可下载视频，请使用具体视频或支持的播放列表页面链接。" }
     return $null
-}
-# The portable Windows engine discovers its adjacent plugins automatically.
-# System yt-dlp (including Homebrew) needs the app's plugin directory explicitly.
-function Get-LingoPluginArguments {
-    param([string]$Engine)
-    $plugins = Join-Path $PSScriptRoot 'tools/yt-dlp-plugins'
-    if ([IO.Directory]::Exists($plugins) -and
-        -not [IO.Directory]::Exists((Join-Path (Split-Path -Parent $Engine) 'yt-dlp-plugins'))) {
-        return @('--plugin-dirs', $plugins)
-    }
 }
