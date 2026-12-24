@@ -1,0 +1,59 @@
+name: Subtitle regression
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'resource-*.ps1'
+      - 'subtitle-document.ps1'
+      - 'batch.js'
+      - 'index.html'
+      - 'tests/**'
+      - 'macos/**'
+      - 'build-macos.ps1'
+      - '.github/workflows/subtitle-regression.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Subtitle resource planning and conversion
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/resource-plan-acceptance.ps1
+          & ./tests/subtitle-conversion.ps1
+      - name: Worker acceptance with mock extractor
+        shell: powershell
+        run: ./tests/resource-worker-acceptance.ps1
+      - name: Frontend regression
+        shell: pwsh
+        run: node --input-type=module -e "import {runFrontendTests} from './tests/frontend-v2.mjs'; console.log(await runFrontendTests(process.cwd()));"
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Portable subtitle regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/resource-plan-acceptance.ps1
+          & ./tests/subtitle-conversion.ps1
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build signed arm64 preview
+        shell: pwsh
+        run: ./build-macos.ps1 -OutputPath ./dist/LingoSave-macOS-arm64-0.2.2.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LingoSave-macOS-arm64-0.2.2
+          path: dist/LingoSave-macOS-arm64-0.2.2.zip
+          if-no-files-found: error

@@ -459,11 +459,11 @@ function Test-AssetOutput {
         }
         $content = [System.IO.File]::ReadAllText($Path)
         if ($Format -eq 'txt') {
-            if ([string]::IsNullOrWhiteSpace($content) -or $content -match '(?m)^\s*\d+:\d{2}:\d{2}[,.]\d{3}\s*-->') { throw 'TXT 字幕没有可用的纯文本正文。' }
+            if ([string]::IsNullOrWhiteSpace($content) -or $content -match '(?m)^\s*(?:\d+:)?\d{2}:\d{2}[,.]\d{3}\s*-->') { throw 'TXT 字幕没有可用的纯文本正文。' }
             return
         }
-        if ($content.Length -lt 20 -or $content -notmatch '(?m)\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->') { throw '字幕文件没有可识别的时间轴。' }
-        if ($Format -eq 'vtt' -and $content -notmatch '^\s*WEBVTT') { throw '字幕不是有效 VTT。' }
+        if ($Format -eq 'vtt' -and $content.TrimStart([char]0xFEFF) -notmatch '^WEBVTT(?:[ \t\r\n]|$)') { throw '字幕不是有效 VTT。' }
+        if (-not @(Get-LingoTimedSubtitleCues -SourcePath $Path).Count) { throw '字幕文件没有可识别的时间轴和正文。' }
         return
     }
     if (-not [System.IO.File]::Exists($script:ffprobePath)) { throw 'ffprobe 不存在。' }
@@ -573,7 +573,9 @@ function Download-Asset {
     Test-AssetOutput -Path $file.FullName -Type $Asset.type -Format $validationFormat
     $title = Get-SafeFilePart ([string]$Plan.title)
     $site = Get-LingoSiteForUrl -Url $Url
-    $language = if ($Asset.type -eq 'video' -or $site.mediaType -eq 'audio') { $null } else { Get-LingoFileLanguage $Asset.language }
+    $language = if ($Asset.type -eq 'video' -or $site.mediaType -eq 'audio') { $null }
+        elseif ($Asset.type -eq 'subtitle') { Get-LingoSubtitleFileLanguage ([string]$Asset.rawKey) }
+        else { Get-LingoFileLanguage $Asset.language }
     $base = if ($language) { "$title.$language" } else { $title }
     $avoidExtension = $null
     $exactName = $false

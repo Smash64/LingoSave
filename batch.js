@@ -515,15 +515,36 @@ function chooseDefaultAudio(tracks) {
   return [...new Set(chosen.map((track) => String(track.formatId)))];
 }
 
+function isAccessibilitySubtitle(rawKey) {
+  return /[-_]acc(?:$|[-_])/i.test(rawKey);
+}
+
+function subtitleLanguageMatches(rawKey, language, allowAccessibility = false) {
+  let raw = String(rawKey).toLowerCase().replace(/^ai-/, '');
+  const wanted = String(language).toLowerCase().replace(/^ai-/, '');
+  if (raw === wanted) return true;
+  if (isAccessibilitySubtitle(raw) && !isAccessibilitySubtitle(wanted)) {
+    if (!allowAccessibility) return false;
+    raw = raw.replace(/[-_]acc(?=$|[-_])/g, '');
+  }
+  return raw === wanted || raw.startsWith(wanted + '-') || raw.startsWith(wanted + '_');
+}
+
 function chooseDefaultSubtitles(tracks) {
   const preferences = preferredLanguages('subtitle');
   if (!preferences.length) return [];
   const available = tracks.filter((track) => subtitleRecord(track).rawKey);
   const chosen = [];
   for (const language of preferences) {
-    const matches = available.filter((track) => trackLanguage(track.rawKey || track.language) === language && !/-acc(?:$|[-_])/i.test(track.rawKey || ''));
-    const exact = matches.find((track) => String(track.rawKey).toLowerCase() === language && subtitleRecord(track).source === 'provided');
-    const selected = exact || matches.find((track) => subtitleRecord(track).source === 'provided') || matches[0];
+    const normal = available.filter((track) => subtitleLanguageMatches(subtitleRecord(track).rawKey, language));
+    const matches = normal.length ? normal : available.filter((track) => subtitleLanguageMatches(subtitleRecord(track).rawKey, language, true));
+    const provided = matches.filter((track) => subtitleRecord(track).source === 'provided');
+    const candidates = provided.length ? provided : matches;
+    const exact = candidates.find((track) => subtitleRecord(track).rawKey.toLowerCase() === language.toLowerCase());
+    const selected = exact || candidates.sort((a, b) => {
+      const left = subtitleRecord(a).rawKey, right = subtitleRecord(b).rawKey;
+      return left < right ? -1 : left > right ? 1 : 0;
+    })[0];
     if (selected) chosen.push(selected);
   }
   return chosen.map(subtitleRecord).filter((record, index, all) => all.findIndex((other) => subtitleKey(other) === subtitleKey(record)) === index);
@@ -607,6 +628,9 @@ function renderInspection(container, data, url) {
       explicitSubtitles: false
     };
     batchState.sourceSelections.set(url, selection);
+  } else if (!selection.explicitSubtitles) {
+    // Re-evaluate automatic defaults against refreshed or previously cached metadata.
+    selection.subtitleTracks = chooseDefaultSubtitles(subtitles);
   }
   const intro = document.createElement('p');
   intro.className = 'inspection-intro';
@@ -633,7 +657,7 @@ function renderInspection(container, data, url) {
   container.append(inspectionSection(subtitleHeading, subtitles, 'subtitle',
     (track) => selection.subtitleTracks.some((chosen) => subtitleKey(chosen) === subtitleKey(track)),
     (track) => ({
-      title: `${englishLanguageName(track)} (${track.rawKey || track.language || 'und'}) · ${inspectionSourceLabel(track.source)}`,
+      title: `${englishLanguageName(track)} (${track.rawKey || track.language || 'und'}) · ${isAccessibilitySubtitle(subtitleRecord(track).rawKey) ? '无障碍字幕 · ' : ''}${inspectionSourceLabel(track.source)}`,
       detail: Array.isArray(track.formats) && track.formats.length ? `格式：${track.formats.join('、')}` : '字幕格式未标明'
     }),
     (track, checked) => {

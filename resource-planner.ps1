@@ -60,6 +60,23 @@ function Test-LingoLanguageMatch {
     return ($actualName.StartsWith("$wantedName-") -or $actualName.StartsWith("$wantedName`_"))
 }
 
+# Subtitle preferences first match ordinary tracks, then accessibility variants.
+# Audio matching remains unchanged.
+function Test-LingoSubtitlePreference {
+    param([string]$Actual, [string]$Wanted)
+    if (Test-LingoLanguageMatch -Actual $Actual -Wanted $Wanted) { return $true }
+    if ($Wanted -match '[-_]acc(?:$|[-_])' -or $Actual -notmatch '[-_]acc(?:$|[-_])') { return $false }
+    $base = $Actual -replace '[-_]acc(?=$|[-_])', ''
+    return (Test-LingoLanguageMatch -Actual $base -Wanted $Wanted)
+}
+
+function Get-LingoSubtitleFileLanguage {
+    param([string]$RawKey)
+    $base = Get-LingoFileLanguage $RawKey
+    if ($base -and $RawKey -match '[-_]acc(?:$|[-_])') { return "$base-acc" }
+    return $base
+}
+
 function Test-LingoRadioTranscriptVariant {
     param($Variant)
     return ((Get-LingoField $Variant 'ext') -eq 'json' -and (Get-LingoField $Variant 'lingosave_radio_transcript') -eq $true)
@@ -245,12 +262,13 @@ function New-LingoResourcePlan {
                 $preferences = @(Get-LingoField $Config 'subtitleLanguages' @())
                 if ($preferences.Count -eq 0 -and $selectedTracks.Count -eq 0) { $preferences = @('所选') }
                 foreach ($language in $preferences) {
-                    $matched = @($selectedTracks | Where-Object { Test-LingoLanguageMatch -Actual ([string]$_.rawKey) -Wanted ([string]$language) }).Count -gt 0
+                    $matched = @($selectedTracks | Where-Object { Test-LingoSubtitlePreference -Actual ([string]$_.rawKey) -Wanted ([string]$language) }).Count -gt 0
                     if (-not $matched -and -not ($language -eq '所选' -and $requestedTracks.Count -gt 0)) { [void]$issues.Add(@{ type = 'subtitle'; language = [string]$language; status = 'skipped'; error = "没有所选的 $language 字幕，已跳过；将保存完整视频。" }) }
                 }
             }
         } else {
             $prefs = @(Get-LingoField $Config 'subtitleLanguages' @())
+            $hasSubtitlePreferences = $prefs.Count -gt 0
             if ($prefs.Count -eq 0) {
                 if ($providedKeys.Count -gt 0) { $prefs = @($providedKeys) }
                 else {
@@ -269,8 +287,27 @@ function New-LingoResourcePlan {
                     $source = 'auto'
                 }
                 if ($matches.Count -eq 0) {
+                    $matches = @($providedKeys | Where-Object { Test-LingoSubtitlePreference -Actual $_ -Wanted ([string]$language) })
+                    $source = 'provided'
+                    if ($matches.Count -eq 0) {
+                        $matches = @($autoKeys | Where-Object { Test-LingoSubtitlePreference -Actual $_ -Wanted ([string]$language) })
+                        $source = 'auto'
+                    }
+                }
+                if ($matches.Count -eq 0) {
                     [void]$issues.Add(@{ type = 'subtitle'; language = [string]$language; status = 'skipped'; error = "没有所选的 $language 字幕，已跳过；将保存完整视频。" })
                     continue
+                }
+                if ($hasSubtitlePreferences) {
+                    # Match the inspected UI: one default per preferred language;
+                    # prefer exact raw key, then a stable lexical choice.
+                    $exactKey = @($matches | Where-Object { $_ -ieq [string]$language } | Select-Object -First 1)
+                    if ($exactKey.Count) { $matches = $exactKey }
+                    else {
+                        $sorted = [string[]]$matches
+                        [Array]::Sort($sorted, [StringComparer]::Ordinal)
+                        $matches = @($sorted[0])
+                    }
                 }
                 foreach ($key in $matches) {
                     if (-not @($selectedTracks | Where-Object { $_.source -ceq $source -and $_.rawKey -ceq $key }).Count) {

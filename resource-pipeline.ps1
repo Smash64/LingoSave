@@ -390,6 +390,12 @@ function Invoke-LingoAssetPipeline {
                 $raw=[IO.FileInfo]::new($json3Srt)
             }
             if($raw.Extension -ieq ('.'+$timedFormat)){$timedPath = $raw.FullName}
+            elseif ($raw.Extension -in @('.srt', '.vtt')) {
+                # Local conversion avoids re-invoking the extractor on embedded subtitle data.
+                Assert-LingoTransferAllowed -ControlPath $script:controlPath
+                $timedPath = Join-Path $AssetDirectory ('subtitle.converted.' + $timedFormat)
+                Convert-LingoTimedSubtitle -SourcePath $raw.FullName -DestinationPath $timedPath -Format $timedFormat
+            }
             else{
                 # Conversion reads embedded local subtitle data, so no network is held or repeated.
                 $localInfo=ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $script:resolvedInfo -Depth 60)

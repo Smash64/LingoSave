@@ -1,9 +1,11 @@
-LingoSave for macOS 0.2.1（独立客户端预览版）
+LingoSave for macOS 0.2.2（独立客户端预览版）
 
 适用目标：Apple 芯片 Mac，macOS 27 Golden Gate。
 应用使用 macOS 原生窗口及 WebKit 显示 LingoSave 界面，启动时不会打开 Safari、Chrome 或默认浏览器。
 
 新版支持归档查重。下载前如发现已有归档，可取消或重新下载。解析列表后可跳过已归档的分集。
+
+ARTE 法语字幕优先普通轨道 fr，仅有 fr-acc 时自动选无障碍轨道；手动可以同时选择两种。支持本地 SRT/VTT 双向转换以及 TXT、Word 正文导出。两种字幕按不同语言后缀分别保存。
 
 首次安装
 1. 安装 Homebrew（如果已有可跳过），官网 https://brew.sh/
