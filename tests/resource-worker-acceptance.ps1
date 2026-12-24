@@ -24,7 +24,7 @@ function Assert-Acceptance {
 }
 
 function New-WorkerCase {
-    param([string]$Name, [string[]]$Urls, $Parts, $Selections, [string[]]$AudioLanguages = @('fr', 'de'), [string[]]$SubtitleLanguages = @('fr'))
+    param([string]$Name, [string[]]$Urls, $Parts, $Selections, [string[]]$AudioLanguages = @('fr', 'de'), [string[]]$SubtitleLanguages = @('fr'), [string[]]$SubtitleFormats = @('srt'))
     $caseRoot = Join-Path $testRoot $Name
     $destination = Join-Path $caseRoot 'Chinese 中文 media'
     [void][IO.Directory]::CreateDirectory($destination)
@@ -32,7 +32,7 @@ function New-WorkerCase {
     $statusPath = Join-Path $caseRoot "$id.status.json"
     $configPath = Join-Path $caseRoot "$id.config.json"
     $status = @{ id = $id; status = 'queued'; path = $destination; urls = @($Urls); sourceCount = $Urls.Count; total = $null; completed = 0; failed = 0; skipped = 0; items = @(); message = 'queued'; error = $null; progress = $null; speedBytesPerSecond = $null; downloadedBytes = $null; totalBytes = $null; etaSeconds = $null; currentAsset = $null; currentTitle = $null }
-    $config = @{ id = $id; urls = @($Urls); path = $destination; mode = 'resources'; parts = $Parts; audioLanguages = @($AudioLanguages); subtitleLanguages = @($SubtitleLanguages); autoSimplify = $false; sourceSelections = $Selections; quality = '720p'; container = 'mkv'; subtitleFormat = 'srt'; ytDlpPath = $fakePath; ffmpegDirectory = $testRoot; ffprobePath = $probePath; denoPath = $null; storeRoot = $caseRoot; statusPath = $statusPath; archivePath = (Join-Path $caseRoot "$id.archive.txt"); cookieRevisions = @{} }
+    $config = @{ id = $id; urls = @($Urls); path = $destination; mode = 'resources'; parts = $Parts; audioLanguages = @($AudioLanguages); subtitleLanguages = @($SubtitleLanguages); autoSimplify = $false; sourceSelections = $Selections; quality = '720p'; container = 'mkv'; subtitleFormat = 'srt'; subtitleFormats = @($SubtitleFormats); ytDlpPath = $fakePath; ffmpegDirectory = $testRoot; ffprobePath = $probePath; denoPath = $null; storeRoot = $caseRoot; statusPath = $statusPath; archivePath = (Join-Path $caseRoot "$id.archive.txt"); cookieRevisions = @{} }
     [IO.File]::WriteAllText($statusPath, (ConvertTo-Json -InputObject $status -Depth 15 -Compress), [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText($configPath, (ConvertTo-Json -InputObject $config -Depth 15 -Compress), [Text.UTF8Encoding]::new($false))
     return [pscustomobject]@{ Name = $Name; Root = $caseRoot; Destination = $destination; Id = $id; StatusPath = $statusPath; ConfigPath = $configPath }
@@ -84,6 +84,17 @@ try {
     Assert-Acceptance (@($assets | Where-Object { -not [IO.File]::Exists([string]$_.path) }).Count -eq 0) 'all six asset files exist in selected folder'
     Assert-Acceptance (@($assets | Where-Object type -eq 'audio' | ForEach-Object trackId) -contains 'audio-de-dub') 'precise German audio format is preserved'
     Assert-Acceptance (@($assets | Where-Object { $_.type -eq 'subtitle' -and $_.source -eq 'auto' }).Count -eq 1) 'automatic caption remains separate from provided caption'
+    $accAsset = $assets | Where-Object { $_.key -eq 'subtitle:provided:fr-acc' }
+    Assert-Acceptance ([IO.Path]::GetFileName($accAsset.path) -eq 'Multilingual acceptance fixture.fr-acc.srt') 'accessible subtitle keeps its distinct language suffix'
+    Assert-Acceptance (([IO.File]::ReadAllText($accAsset.path)) -match '00:00:00,125 --> 00:00:01,500') 'VTT-only accessibility track converts locally to SRT with exact times'
+    $allFormats = New-WorkerCase -Name 'subtitle-all-formats' -Urls @($url) -Parts @{ video = $false; audio = $false; subtitles = $true } -Selections $selections -SubtitleFormats @('srt','vtt','txt','docx')
+    $allFormatsResult = Invoke-Worker $allFormats
+    $convertedAssets = @($allFormatsResult.Status.items[0].assets)
+    Assert-Acceptance ($allFormatsResult.Status.status -eq 'completed' -and $convertedAssets.Count -eq 12 -and @($convertedAssets | Where-Object status -ne 'completed').Count -eq 0) 'all four formats succeed for three independent subtitle tracks'
+    $accTxt = $convertedAssets | Where-Object key -eq 'subtitle:provided:fr-acc:txt'
+    Assert-Acceptance (([IO.File]::ReadAllText($accTxt.path)).Trim() -eq 'Bonjour.') 'VTT-only track exports clean TXT dialogue'
+    $frVtt = $convertedAssets | Where-Object key -eq 'subtitle:provided:fr:vtt'
+    Assert-Acceptance (([IO.File]::ReadAllText($frVtt.path)) -match '^WEBVTT' -and ([IO.File]::ReadAllText($frVtt.path)) -match '00:00:00\.000 --> 00:00:01\.000') 'SRT-only track converts locally to VTT'
 
     foreach ($part in @('video', 'audio', 'subtitles')) {
         $parts = @{ video = ($part -eq 'video'); audio = ($part -eq 'audio'); subtitles = ($part -eq 'subtitles') }

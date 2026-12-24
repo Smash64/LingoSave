@@ -1,19 +1,78 @@
-﻿function Get-LingoSubtitleSentences {
+﻿# Parse SRT and WebVTT cue blocks, including VTT timestamps without hours.
+# Cue identifiers, placement settings, and VTT header/metadata blocks are not dialogue.
+function Get-LingoTimedSubtitleCues {
     param([string]$SourcePath)
-    $text = [IO.File]::ReadAllText($SourcePath)
-    $newline = [string][char]10
-    $text = $text.Replace(([string][char]13 + $newline), $newline).Replace([string][char]13, $newline)
-    $stamp = '\d+:\d{2}:\d{2}[,.]\d{3}'
-    $cueTiming = "(?m)^[ \t]*$stamp[ \t]*-->[ \t]*$stamp[^\n]*\n"
+    $text = [IO.File]::ReadAllText($SourcePath).TrimStart([char]0xFEFF)
+    $text = $text -replace '\r\n?|\n', "`n"
+    $stamp = '(?:\d+:)?[0-5]\d:[0-5]\d[,.]\d{3}'
+    $timing = "^[ \t]*(?<start>$stamp)[ \t]*-->[ \t]*(?<end>$stamp)(?:[ \t]+[^\n]*)?[ \t]*$"
+    foreach ($block in [regex]::Split($text, '\n(?:[ \t]*\n)+')) {
+        $lines = @($block.Trim([char]10) -split '\n')
+        if (-not $lines.Count -or $lines[0] -match '^(?:WEBVTT|NOTE|STYLE|REGION)(?:[ \t]|$)') { continue }
+        $index = 0
+        $match = [regex]::Match($lines[$index], $timing)
+        if (-not $match.Success -and $lines.Count -gt 1) {
+            $index = 1
+            $match = [regex]::Match($lines[$index], $timing)
+        }
+        if (-not $match.Success -or $lines.Count -le ($index + 1)) { continue }
+        $body = ($lines[($index + 1)..($lines.Count - 1)] -join "`n").TrimEnd()
+        if (-not [string]::IsNullOrWhiteSpace($body)) {
+            [pscustomobject]@{ Start = $match.Groups['start'].Value; End = $match.Groups['end'].Value; Text = $body }
+        }
+    }
+}
+
+function Format-LingoSubtitleTimestamp {
+    param([string]$Stamp, [string]$Separator)
+    $parts = $Stamp -split '[:,.]'
+    $hours = if ($parts.Count -eq 4) { $parts[0].PadLeft(2, '0') } else { '00' }
+    $offset = $parts.Count - 3
+    return ('{0}:{1}:{2}{3}{4}' -f $hours, $parts[$offset], $parts[($offset+1)], $Separator, $parts[($offset+2)])
+}
+
+function Convert-LingoTimedSubtitle {
+    param([string]$SourcePath, [string]$DestinationPath, [ValidateSet('srt', 'vtt')][string]$Format)
+    $cues = @(Get-LingoTimedSubtitleCues -SourcePath $SourcePath)
+    if (-not $cues.Count) { throw '所选字幕没有可转换的时间轴和正文。' }
+    $separator = if ($Format -eq 'vtt') { '.' } else { ',' }
+    $builder = [Text.StringBuilder]::new()
+    if ($Format -eq 'vtt') { [void]$builder.AppendLine('WEBVTT').AppendLine() }
+    $number = 0
+    foreach ($cue in $cues) {
+        $number++
+        if ($Format -eq 'srt') { [void]$builder.AppendLine([string]$number) }
+        $start = Format-LingoSubtitleTimestamp -Stamp $cue.Start -Separator $separator
+        $end = Format-LingoSubtitleTimestamp -Stamp $cue.End -Separator $separator
+        [void]$builder.AppendLine("$start --> $end")
+        $body = $cue.Text
+        if ($Format -eq 'srt') {
+            # VTT-only style/voice/language tags and karaoke timestamps cannot be
+            # represented in SRT; leave their displayed text and basic i/b/u markup.
+            $body = $body -replace '(?i)</?(?:c|v|lang|ruby|rt)(?:[.][\w-]+)*(?:[ \t]+[^<>]*)?>|<(?:\d+:)?\d{2}:\d{2}\.\d{3}>', ''
+        } else {
+            # Retain basic styling but escape literal SRT text for WebVTT.
+            $body = $body -replace '(?i)</?font(?:[ \t]+[^<>]*)?>|\{\\[^{}]+\}', ''
+            $pieces = foreach ($piece in [regex]::Split($body, '(?i)(</?[ibu]>)')) {
+                if ($piece -match '^(?i:</?[ibu]>)$') { $piece.ToLowerInvariant() }
+                else { [Net.WebUtility]::HtmlDecode($piece).Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;') }
+            }
+            $body = $pieces -join ''
+        }
+        [void]$builder.AppendLine($body).AppendLine()
+    }
+    [IO.File]::WriteAllText($DestinationPath, $builder.ToString(), [Text.UTF8Encoding]::new($false))
+}
+
+function Get-LingoSubtitleSentences {
+    param([string]$SourcePath)
     $markedTime = '\d{1,4}:\d{2}(?::\d{2})?(?:[,.]\d{1,3})?'
     $markedSpan = "$markedTime(?:[ \t]*(?:-->|[-–—])[ \t]*$markedTime)?"
-    $dialogue = foreach ($block in [regex]::Split($text, '\n(?:[ \t]*\n)+')) {
-        $time = [regex]::Match($block, $cueTiming)
-        if (-not $time.Success) { continue }
-        $body = [Net.WebUtility]::HtmlDecode($block.Substring($time.Index + $time.Length))
+    $dialogue = foreach ($cue in @(Get-LingoTimedSubtitleCues -SourcePath $SourcePath)) {
+        $body = [Net.WebUtility]::HtmlDecode($cue.Text)
         $body = $body -replace "(?m)^[ \t]*$markedSpan[ \t]*$", ''
         $body = $body -replace "[\[<(][ \t]*$markedSpan[ \t]*[\])>]", ''
-        $body = $body -replace '(?i)</?(?:i|b|u|font|v|c(?:\.[\w-]+)?|lang|ruby|rt)(?:[ \t]+[^<>]*)?>|\{\\[^{}]+\}', ''
+        $body = $body -replace '(?i)</?(?:i|b|u|font|v|c(?:\.[\w-]+)*|lang|ruby|rt)(?:[ \t]+[^<>]*)?>|\{\\[^{}]+\}', ''
         $body = ($body -replace '[\x00-\x08\x0b\x0c\x0e-\x1f]', '' -replace '\s+', ' ').Trim()
         if ($body) { $body }
     }

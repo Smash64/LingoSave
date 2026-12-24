@@ -103,6 +103,25 @@ $plainFrenchSubtitles = New-LingoResourcePlan -Info $multi -Config (New-Config -
 $plainFrenchKeys = @($plainFrenchSubtitles.assets | ForEach-Object { [string]$_.key })
 Assert-Plan ($plainFrenchKeys.Count -eq 1 -and $plainFrenchKeys[0] -eq 'subtitle:provided:fr') 'plain French preference does not silently include fr-acc'
 
+$accOnly = ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $multi -Depth 12)
+$accOnly.subtitles = [pscustomobject]@{ 'fr-acc' = @(@{ ext = 'vtt' }) }
+$accOnly.automatic_captions = [pscustomobject]@{}
+$accConfig = New-Config -Video $false -Audio $false -SubtitleLanguages @('fr')
+$accPlan = New-LingoResourcePlan -Info $accOnly -Config $accConfig -SourceUrl $multiUrl
+Assert-Plan ($accPlan.assets.Count -eq 1 -and $accPlan.assets[0].key -eq 'subtitle:provided:fr-acc' -and $accPlan.issues.Count -eq 0) 'French preference falls back to sole accessibility subtitle without a missing-resource warning'
+$accSelection = @{}
+$accSelection[$multiUrl] = @{ mediaId = $multi.id; audioFormatIds = @(); subtitleTracks = @(@{ rawKey = 'fr-acc'; source = 'provided' }); explicitSubtitles = $false }
+$inspectedAccPlan = New-LingoResourcePlan -Info $accOnly -Config (New-Config -Video $false -Audio $false -SubtitleLanguages @('fr') -SourceSelections $accSelection) -SourceUrl $multiUrl
+Assert-Plan ($inspectedAccPlan.assets.Count -eq 1 -and $inspectedAccPlan.issues.Count -eq 0) 'inspected accessibility fallback satisfies French preference'
+$accOnly.automatic_captions = [pscustomobject]@{ fr = @(@{ ext = 'vtt' }) }
+$normalAutoPlan = New-LingoResourcePlan -Info $accOnly -Config $accConfig -SourceUrl $multiUrl
+Assert-Plan ($normalAutoPlan.assets.Count -eq 1 -and $normalAutoPlan.assets[0].key -eq 'subtitle:auto:fr') 'ordinary automatic French takes priority over accessibility fallback'
+$accOnly.subtitles = [pscustomobject]@{}
+$accOnly.automatic_captions = [pscustomobject]@{ 'fr-acc' = @(@{ ext = 'vtt' }) }
+$autoAccPlan = New-LingoResourcePlan -Info $accOnly -Config $accConfig -SourceUrl $multiUrl
+Assert-Plan ($autoAccPlan.assets.Count -eq 1 -and $autoAccPlan.assets[0].key -eq 'subtitle:auto:fr-acc') 'automatic accessibility track is a valid final fallback'
+Assert-Plan ((Get-LingoSubtitleFileLanguage 'fr-acc') -eq 'fr-acc' -and (Get-LingoSubtitleFileLanguage 'fr') -eq 'fr' -and (Get-LingoSubtitleFileLanguage 'ai-zh') -eq 'zh') 'subtitle filename keeps accessibility identity without changing ordinary language naming'
+
 $wrongIdentity = @{}
 $wrongIdentity[$multiUrl] = @{ mediaId = 'different-video'; audioFormatIds = @('audio-fr-original'); subtitleTracks = @() }
 Assert-Throws { New-LingoResourcePlan -Info $multi -Config (New-Config -SourceSelections $wrongIdentity) -SourceUrl $multiUrl } 'changed media identity requires new inspection'

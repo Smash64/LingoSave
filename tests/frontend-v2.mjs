@@ -280,6 +280,30 @@ export async function runFrontendTests(rootPath) {
   assert.deepEqual(JSON.parse(run('JSON.stringify(batchState.sourceSelections.get(arteUrl).audioFormatIds)')), exactArteChoices, 'manual description and multilingual selections must keep exact source format identities');
   run('renderInspection(arteContainer, arteAudio, arteUrl); refreshInspectedLanguageDefaults("audio")');
   assert.deepEqual(JSON.parse(run('JSON.stringify(batchState.sourceSelections.get(arteUrl).audioFormatIds)')), exactArteChoices, 'reparse and preference refresh must preserve manual audio choices');
+  const frenchSubtitle = document.querySelector('#batch-subtitle-languages input[value="fr"]');
+  frenchSubtitle.checked = true;
+  context.arteSubtitles = [
+    { rawKey: 'fr-acc', language: 'fr-acc', source: 'provided', formats: ['vtt'] },
+    { rawKey: 'fr', language: 'fr', source: 'provided', formats: ['vtt'] },
+    { rawKey: 'fr', language: 'fr', source: 'auto', formats: ['vtt'] }
+  ];
+  const chosenSubs = (expression) => JSON.parse(run('JSON.stringify(chooseDefaultSubtitles(' + expression + '))'));
+  assert.deepEqual(chosenSubs('arteSubtitles'), [{rawKey:'fr',source:'provided'}], 'ordinary provided French must win');
+  assert.deepEqual(chosenSubs('arteSubtitles.slice(0,1)'), [{rawKey:'fr-acc',source:'provided'}], 'only fr-acc still matches French');
+  assert.deepEqual(chosenSubs('[arteSubtitles[0],arteSubtitles[2]]'), [{rawKey:'fr',source:'auto'}], 'ordinary automatic French precedes accessibility fallback');
+  assert.deepEqual(chosenSubs("[{rawKey:'fr-acc',source:'auto'}]"), [{rawKey:'fr-acc',source:'auto'}], 'automatic accessibility subtitle is a last fallback');
+  run("var accContainer = document.createElement('div'); var accUrl = arteUrl + 'accessibility/'; renderInspection(accContainer, {...arteAudio, mediaId:'accessibility', subtitles:arteSubtitles.slice(0,1)}, accUrl)");
+  assert.ok(run("accContainer.textContent.includes('无障碍字幕')"), 'track list labels accessibility subtitle');
+  assert.equal(run("batchState.sourceSelections.get(accUrl).subtitleTracks[0].rawKey"), 'fr-acc');
+  run("renderInspection(accContainer, {...arteAudio, mediaId:'accessibility', subtitles:arteSubtitles}, accUrl)");
+  assert.equal(run("batchState.sourceSelections.get(accUrl).subtitleTracks[0].rawKey"), 'fr', 'non-manual defaults follow refreshed metadata');
+  const accInputs = run("accContainer.querySelectorAll('.inspection-section')[1].querySelectorAll('input')");
+  const accInput = accInputs.find((input) => input.parentElement.textContent.includes('fr-acc'));
+  assert.ok(accInput);
+  accInput.checked = true;
+  await accInput.dispatchEvent({type:'change'});
+  run("renderInspection(accContainer, {...arteAudio, mediaId:'accessibility', subtitles:arteSubtitles}, accUrl)");
+  assert.deepEqual(JSON.parse(run("JSON.stringify(batchState.sourceSelections.get(accUrl).subtitleTracks)")), [{rawKey:'fr',source:'provided'},{rawKey:'fr-acc',source:'provided'}], 'manual selection preserves both French variants');
   context.onlyDescription = [arteAudio.audioTracks[2]];
   assert.deepEqual(JSON.parse(run('JSON.stringify(chooseDefaultAudio(onlyDescription))')), ['VF-STF-audio_0-français__confort_audio_'], 'a sole available description track can still match a language preference');
   preview = { items: [{ kind: 'playlist', url: 'https://example.test/playlist', title: 'Playlist', entries: [{ id: 'entry1', title: 'Entry', url: 'https://example.test/entry1' }] }], totalVideos: 1 };
@@ -727,5 +751,5 @@ export async function runFrontendTests(rootPath) {
   assert.equal(calls.filter((call) => call.path === '/api/history/recent' && call.method === 'POST').length, 1, 'a rejected but valid attempt still records its input');
   assert.equal(run('batchState.recentLinks[0].url'), 'https://example.test/rejected-preview');
 
-  return { passed: true, scenarios: ['original audio default, MP3/AAC/M4A selections and labels, remembered settings, empty selection validation', 'dynamic multi-site support list and credential controls', 'Radio France series preview and audio file reveal', 'audio task type and neutral window title', 'manual inspection', 'English natural sorting', 'ARTE five audio identities and main-track defaults', 'ARTE manual description and multilingual format selections', 'stable track choices', 'cache and refresh', 'playlist entry payload', 'audio-only and subtitle-only submissions without inspection', 'parallel task setting and failed save rollback', 'sequential fractional progress JSON snapshots', 'history I/O does not block progress', 'pause/resume and network state', 'completed video folder identity after polling and rename', 'single and bulk task record clearing retains active tasks', 'stale polling response cannot restore removed tasks', 'scrollable playlist details retain unchanged rows and preserve position', 'adaptive polling and conditional snapshots', 'unavailable selected resources display skipped reasons', 'recent and failed history controls', 'Bilibili subtitles require login or retry notices', 'archive matches, stable expanded details, selective filtering and original-job repair', 'accepted requests reuse server history and rejected attempts remain recorded', 'subscription options, update checks, queue and opt-in auto download'] };
+  return { passed: true, scenarios: ['original audio default, MP3/AAC/M4A selections and labels, remembered settings, empty selection validation', 'dynamic multi-site support list and credential controls', 'Radio France series preview and audio file reveal', 'audio task type and neutral window title', 'manual inspection', 'English natural sorting', 'ARTE five audio identities and main-track defaults', 'ARTE standard/accessibility subtitle fallback and manual selection', 'ARTE manual description and multilingual format selections', 'stable track choices', 'cache and refresh', 'playlist entry payload', 'audio-only and subtitle-only submissions without inspection', 'parallel task setting and failed save rollback', 'sequential fractional progress JSON snapshots', 'history I/O does not block progress', 'pause/resume and network state', 'completed video folder identity after polling and rename', 'single and bulk task record clearing retains active tasks', 'stale polling response cannot restore removed tasks', 'scrollable playlist details retain unchanged rows and preserve position', 'adaptive polling and conditional snapshots', 'unavailable selected resources display skipped reasons', 'recent and failed history controls', 'Bilibili subtitles require login or retry notices', 'archive matches, stable expanded details, selective filtering and original-job repair', 'accepted requests reuse server history and rejected attempts remain recorded', 'subscription options, update checks, queue and opt-in auto download'] };
 }

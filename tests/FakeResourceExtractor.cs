@@ -79,8 +79,12 @@ public class FakeResourceExtractor {
         Console.WriteLine("__LINGO_PROGRESS__50.0%|1024|500|1000|NA|5"); Thread.Sleep(Environment.GetEnvironmentVariable("LINGOSAVE_FAKE_STAGGER_NETWORK") == "1" && url.Contains("acceptance-002") ? 850 : 450);
         string name;
         if (type == "subtitle") {
-            string raw = Regex.Unescape(Arg(args, "--sub-langs").Trim('^', '$')); name = Arg(args, "--output").Split('.')[0] + "." + raw + ".srt";
-            File.WriteAllText(Path.Combine(outputDir, name), "1\n00:00:00,000 --> 00:00:01,000\nAcceptance subtitle\n", Encoding.UTF8);
+            string raw = Regex.Unescape(Arg(args, "--sub-langs").Trim('^', '$'));
+            bool vttOnly = raw == "fr-acc";
+            name = Arg(args, "--output").Split('.')[0] + "." + raw + (vttOnly ? ".vtt" : ".srt");
+            File.WriteAllText(Path.Combine(outputDir, name), vttOnly
+                ? "WEBVTT\n\nNOTE fixture\n\ncue-1\n00:00.125 --> 00:01.500 align:start\n<i>Bonjour.</i>\n\n"
+                : "1\n00:00:00,000 --> 00:00:01,000\nAcceptance subtitle\n", Encoding.UTF8);
         } else {
             name = "media." + (selectedFormat == null ? (type == "audio" ? "mp3" : "mkv") : Value(selectedFormat, "ext"));
             File.WriteAllBytes(Path.Combine(outputDir, name), Encoding.ASCII.GetBytes("synthetic acceptance media"));
