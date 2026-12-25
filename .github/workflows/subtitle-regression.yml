@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'resource-*.ps1'
+      - 'media-inspection.ps1'
+      - 'server.ps1'
       - 'subtitle-document.ps1'
       - 'batch.js'
       - 'index.html'
@@ -51,9 +53,9 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Build signed arm64 preview
         shell: pwsh
-        run: ./build-macos.ps1 -OutputPath ./dist/LingoSave-macOS-arm64-0.2.2.zip
+        run: ./build-macos.ps1 -OutputPath ./dist/LingoSave-macOS-arm64-0.2.3.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: LingoSave-macOS-arm64-0.2.2
-          path: dist/LingoSave-macOS-arm64-0.2.2.zip
+          name: LingoSave-macOS-arm64-0.2.3
+          path: dist/LingoSave-macOS-arm64-0.2.3.zip
           if-no-files-found: error

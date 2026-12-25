@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'resource-planner.ps1')
 
@@ -81,7 +81,7 @@ Assert-Plan ($singleNoSubtitle.issues.Count -eq 1 -and $singleNoSubtitle.issues[
 $oneAudioWithSubtitle = ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $multi -Depth 12)
 $oneAudioWithSubtitle.formats = @($oneAudioWithSubtitle.formats | Where-Object { $_.format_id -notin @('audio-de-dub', 'combined-fr-720') })
 $singleAudioWithSubtitles = New-LingoResourcePlan -Info $oneAudioWithSubtitle -Config (New-Config -AutoSimplify $true) -SourceUrl $multiUrl
-Assert-Plan (-not $singleAudioWithSubtitles.simplified -and -not $singleAudioWithSubtitles.fallbackVideo -and $singleAudioWithSubtitles.assets.Count -eq 4 -and @($singleAudioWithSubtitles.assets | Where-Object type -eq 'audio').Count -eq 1 -and @($singleAudioWithSubtitles.assets | Where-Object type -eq 'subtitle').Count -eq 2) 'single audio language retains selected audio and subtitles despite legacy autoSimplify option'
+Assert-Plan (-not $singleAudioWithSubtitles.simplified -and -not $singleAudioWithSubtitles.fallbackVideo -and $singleAudioWithSubtitles.assets.Count -eq 3 -and @($singleAudioWithSubtitles.assets | Where-Object type -eq 'audio').Count -eq 1 -and @($singleAudioWithSubtitles.assets | Where-Object type -eq 'subtitle').Count -eq 1) 'unspecified subtitle preference chooses one track despite legacy autoSimplify option'
 
 $multiAudioNoSubtitle = ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $multi -Depth 12)
 $multiAudioNoSubtitle.subtitles = [pscustomobject]@{}
@@ -121,6 +121,63 @@ $accOnly.automatic_captions = [pscustomobject]@{ 'fr-acc' = @(@{ ext = 'vtt' }) 
 $autoAccPlan = New-LingoResourcePlan -Info $accOnly -Config $accConfig -SourceUrl $multiUrl
 Assert-Plan ($autoAccPlan.assets.Count -eq 1 -and $autoAccPlan.assets[0].key -eq 'subtitle:auto:fr-acc') 'automatic accessibility track is a valid final fallback'
 Assert-Plan ((Get-LingoSubtitleFileLanguage 'fr-acc') -eq 'fr-acc' -and (Get-LingoSubtitleFileLanguage 'fr') -eq 'fr' -and (Get-LingoSubtitleFileLanguage 'ai-zh') -eq 'zh') 'subtitle filename keeps accessibility identity without changing ordinary language naming'
+
+# ARTE forced subtitles are partial fallback, never ordinary French.
+$forcedCase = ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $multi -Depth 12)
+$forcedCase.subtitles = [pscustomobject]@{ 'fr-forced' = @(@{ ext='vtt' }); 'fr-acc' = @(@{ ext='vtt' }); fr = @(@{ ext='vtt' }) }
+$forcedCase.automatic_captions = [pscustomobject]@{}
+$allFrench = New-LingoResourcePlan -Info $forcedCase -Config $accConfig -SourceUrl $multiUrl
+Assert-Plan ($allFrench.assets.Count -eq 1 -and $allFrench.assets[0].rawKey -eq 'fr') 'ARTE prefers regular French to accessibility and forced tracks'
+$forcedCase.subtitles.PSObject.Properties.Remove('fr')
+$accFrench = New-LingoResourcePlan -Info $forcedCase -Config $accConfig -SourceUrl $multiUrl
+Assert-Plan ($accFrench.assets.Count -eq 1 -and $accFrench.assets[0].rawKey -eq 'fr-acc' -and $accFrench.issues.Count -eq 0) 'ARTE accessibility beats forced French'
+$staleSelection = @{}
+$staleSelection[$multiUrl] = @{ mediaId=$multi.id; audioFormatIds=@(); subtitleTracks=@(@{rawKey='fr-forced';source='provided'}); explicitSubtitles=$false }
+$reranked = New-LingoResourcePlan -Info $forcedCase -Config (New-Config -Video $false -Audio $false -SubtitleLanguages @('fr') -SourceSelections $staleSelection) -SourceUrl $multiUrl
+Assert-Plan ($reranked.assets.Count -eq 1 -and $reranked.assets[0].rawKey -eq 'fr-acc') 'automatic inspected defaults are reranked from current metadata'
+$staleSelection[$multiUrl].explicitSubtitles = $true
+$manualForced = New-LingoResourcePlan -Info $forcedCase -Config (New-Config -Video $false -Audio $false -SubtitleLanguages @('fr') -SourceSelections $staleSelection) -SourceUrl $multiUrl
+Assert-Plan ($manualForced.assets.Count -eq 1 -and $manualForced.assets[0].rawKey -eq 'fr-forced') 'manual forced selection is never silently replaced'
+$forcedCase.subtitles.PSObject.Properties.Remove('fr-acc')
+$forcedFrench = New-LingoResourcePlan -Info $forcedCase -Config $accConfig -SourceUrl $multiUrl
+Assert-Plan ($forcedFrench.assets.Count -eq 1 -and $forcedFrench.assets[0].rawKey -eq 'fr-forced' -and $forcedFrench.issues.Count -eq 0) 'forced French is the final fallback'
+Assert-Plan ((Get-LingoSubtitleFileLanguage 'fr-FORCED') -eq 'fr-forced' -and (Get-LingoSubtitleFileLanguage 'en-SDH') -eq 'en-sdh') 'forced and SDH filenames retain distinct identities'
+
+# A long YouTube translation list must not crowd the original or preferred languages out of preview.
+$largeSubtitleList = @(
+    foreach ($n in 1..220) { @{ rawKey="zz-$n"; source='auto'; subtitleRole='regular'; subtitleOrigin='translated' } }
+    @{ rawKey='en-orig'; source='auto'; subtitleRole='regular'; subtitleOrigin='original' }
+    @{ rawKey='fr'; source='auto'; subtitleRole='regular'; subtitleOrigin='translated' }
+)
+$limited = @(Limit-LingoSubtitleInspection -Tracks $largeSubtitleList -MediaLanguage 'en' -Platform 'youtube')
+Assert-Plan ($limited.Count -eq 200 -and $limited.rawKey -contains 'en-orig' -and $limited.rawKey -contains 'fr') 'inspection preserves original and preferred tracks beyond the 200-track limit'
+Assert-Plan ((Get-LingoSubtitleRole 'hi') -eq 'regular') 'Hindi language code is not an accessibility marker'
+
+# YouTube: provided subtitles beat generated ones; original-language automatic
+# tracks beat duplicate translations, and non-dialogue tracks are excluded.
+$youtubeUrl = 'https://www.youtube.com/watch?v=abcdefghijk'
+$youtube = @{ id='abcdefghijk'; title='Synthetic YouTube'; language='en'; formats=@(); subtitles=@{ 'en-US'=@(@{ ext='vtt' }); 'fra'=@(@{ ext='vtt' }); 'en-forced'=@(@{ext='vtt'}) }; automatic_captions=@{ 'en'=@(@{ext='vtt'; url='https://fixture.invalid/caption?lang=fr&tlang=en'}); 'en-US-orig'=@(@{ext='vtt'; url='https://fixture.invalid/caption?lang=en-US'}); 'fr'=@(@{ext='vtt'; url='https://fixture.invalid/caption?lang=en&tlang=fr'}); 'live_chat'=@(@{ext='json3'}) } }
+$ytConfig = New-Config -Video $false -Audio $false -SubtitleLanguages @('en','fr')
+$ytPlan = New-LingoResourcePlan -Info $youtube -Config $ytConfig -SourceUrl $youtubeUrl
+Assert-Plan ($ytPlan.assets.Count -eq 2 -and $ytPlan.assets[0].rawKey -eq 'en-US' -and $ytPlan.assets[1].rawKey -eq 'fra') 'YouTube picks one provided track for each selected language, including regional and ISO aliases'
+$youtube.subtitles = @{}
+$ytAutoPlan = New-LingoResourcePlan -Info $youtube -Config $ytConfig -SourceUrl $youtubeUrl
+Assert-Plan ($ytAutoPlan.assets.Count -eq 2 -and $ytAutoPlan.assets[0].rawKey -eq 'en-US-orig' -and $ytAutoPlan.assets[1].rawKey -eq 'fr') 'YouTube original ASR beats same-language translated alias; standalone translation can be selected'
+$ytDefault = New-LingoResourcePlan -Info $youtube -Config (New-Config -Video $false -Audio $false) -SourceUrl $youtubeUrl
+Assert-Plan ($ytDefault.assets.Count -eq 1 -and $ytDefault.assets[0].rawKey -eq 'en-US-orig') 'no explicit language picks one native-language caption instead of translations or live chat'
+Assert-Plan ((Get-LingoSubtitleTrackInfo -RawKey 'fr' -Source 'auto' -Variants $youtube.automatic_captions.fr).subtitleOrigin -eq 'translated') 'automatic translation metadata is classified without fetching subtitles'
+$youtube.automatic_captions = @{ live_chat=@(@{ext='json3'}) }
+$chatOnly = New-LingoResourcePlan -Info $youtube -Config (New-Config -Video $false -Audio $false) -SourceUrl $youtubeUrl
+Assert-Plan ($chatOnly.assets.Count -eq 0 -and $chatOnly.issues.Count -eq 1) 'live chat cannot be selected as dialogue'
+
+# Bilibili: regular supplied captions outrank AI even with different Chinese variants.
+$rankBili = @{ id='BVtest123'; title='Synthetic Bilibili'; formats=@(); subtitles=@{ 'ai-zh'=@(@{ext='srt'}); 'zh-Hans'=@(@{ext='srt'}); danmaku=@(@{ext='json3'}) } }
+$rankBiliConfig = New-Config -Video $false -Audio $false -SubtitleLanguages @('zh')
+$rankBiliPlan = New-LingoResourcePlan -Info $rankBili -Config $rankBiliConfig -SourceUrl 'https://www.bilibili.com/video/BVtest123/'
+Assert-Plan ($rankBiliPlan.assets.Count -eq 1 -and $rankBiliPlan.assets[0].rawKey -eq 'zh-Hans') 'Bilibili human Chinese subtitles beat AI subtitles'
+$rankBili.subtitles.Remove('zh-Hans')
+$rankBiliAI = New-LingoResourcePlan -Info $rankBili -Config $rankBiliConfig -SourceUrl 'https://www.bilibili.com/video/BVtest123/'
+Assert-Plan ($rankBiliAI.assets.Count -eq 1 -and $rankBiliAI.assets[0].rawKey -eq 'ai-zh') 'Bilibili AI captions remain a valid fallback'
 
 $wrongIdentity = @{}
 $wrongIdentity[$multiUrl] = @{ mediaId = 'different-video'; audioFormatIds = @('audio-fr-original'); subtitleTracks = @() }
