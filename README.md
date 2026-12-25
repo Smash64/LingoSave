@@ -2,21 +2,23 @@
 
 LingoSave 支持批量保存视频、播客、独立音轨和字幕。粘贴多条链接后可选择播放列表中的分集，默认全选。请只保存有权下载的内容。
 
-Windows 使用桌面启动器。Apple 芯片 Mac 可使用预览版，构建前请参阅 [Mac 安装说明](macos/安装说明.txt)，在 PowerShell 7.6 中运行 `./build-macos.ps1`。Mac 版的运行依赖需单独安装。当前源码的 macOS 构建版本为 0.2.3；新版预览安装包由 [Subtitle regression 工作流](https://github.com/Smash64/LingoSave/actions/workflows/subtitle-regression.yml) 构建。
+Windows 使用桌面启动器。Apple 芯片 Mac 可直接下载下方 0.2.3 预览版；自行构建时请参阅 [Mac 安装说明](macos/安装说明.txt)，在 PowerShell 7.6 中运行 `./build-macos.ps1`。Mac 版的运行依赖需单独安装。安装包由 [Subtitle regression 工作流](https://github.com/Smash64/LingoSave/actions/workflows/subtitle-regression.yml) 构建，并发布至 Releases。
 
 ## 最新安装包下载
 
 | 平台 | 版本 | 下载 |
 | --- | --- | --- |
-| macOS（Apple 芯片） | 0.2.3 预览版 | [已构建的安装包（Actions）](https://github.com/Smash64/LingoSave/actions/runs/51699885161#artifacts) · [正式下载归档 Releases](https://github.com/Smash64/LingoSave/releases) |
-| Chrome 扩展 | 0.4.0 预览版 | [下载 Chrome 扩展 ZIP](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-Chrome-0.4.0.zip) · [安装说明](chrome/安装说明.txt) |
+| macOS（Apple 芯片） | 0.2.3 预览版 | [下载 macOS 安装包](https://github.com/Smash64/LingoSave/releases/download/macos-v0.2.3/LingoSave-macOS-arm64-0.2.3.zip) · [SHA-256](https://github.com/Smash64/LingoSave/releases/download/macos-v0.2.3/LingoSave-macOS-arm64-0.2.3.zip.sha256) · [版本发布页](https://github.com/Smash64/LingoSave/releases/tag/macos-v0.2.3) |
+| Chrome 扩展 | 0.4.1 预览版 | [下载 Chrome 扩展 ZIP](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-Chrome-0.4.1.zip) · [SHA-256](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-Chrome-0.4.1.zip.sha256) · [安装说明](chrome/安装说明.txt) |
 | Windows | 当前主分支 | [完整项目源码 ZIP](https://github.com/Smash64/LingoSave/archive/refs/heads/main.zip) · 见下方启动说明 |
 
-macOS 0.2.3 已通过 Windows 与 macOS 回归测试及原生签名构建，包含 ARTE 字幕优先级、YouTube 等平台字幕匹配优化，以及 SRT/VTT 本地转换修复。Actions 构建产物有保留期限，如有同版本 Releases 安装包，请优先使用 Releases。旧版 [macOS 0.2.1](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-macOS-arm64-0.2.1.zip) 仅供回退，不包含后续字幕修复。
+macOS 0.2.3 已通过 Windows 与 macOS 回归测试及原生签名构建，包含 ARTE 字幕优先级、YouTube 等平台字幕匹配优化，以及 SRT/VTT 本地转换修复。实际安装包和校验值已发布至 Releases，可长期下载，不依赖会过期的 Actions 构建产物。旧版 [macOS 0.2.1](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-macOS-arm64-0.2.1.zip) 仅供回退，不包含后续字幕修复。
 
 解压 macOS ZIP 后将 `LingoSave.app` 拖入“应用程序”。运行依赖和限制见 [macOS 安装说明](macos/安装说明.txt)。更新前先退出旧服务，再替换应用。该预览版使用临时（ad-hoc）代码签名，未经过 Apple 公证或 Mac 真机端到端验收。
 
-Chrome 0.4.0 移除了网页资料扫描栏目，支持在插件内直接提交影音及字幕任务、查看进度。平台解析、格式转换与任务管理依赖本机 LingoSave 0.2.3 服务；有原始影音直链时可使用 Chrome 直接保存。扩展尚未上架 Chrome 应用商店，已通过模拟接口测试，实际浏览器与客户端联调仍待验收。请解压 ZIP 并在 `chrome://extensions/` 开启开发者模式、加载已解压的扩展程序。扩展源码位于 [chrome/](chrome/)。
+Chrome 0.4.1 延续无网页资料扫描栏的影音与字幕下载界面，新增保存位置输入与原生目录选择、记忆上次目录、打开实际成品所在文件夹、完成任务自动移除进度条。首次使用沿用本机默认的 Downloads/LingoSave 目录；有历史时使用最近位置。目录选择使用独立小窗口，避免工具栏弹窗失焦时丢失结果。支持关闭再打开恢复任务状态、暂停继续、重试、多任务与重复提交确认；收起卡片不删除成品。新目录在没有下载成品前可通过选择器浏览，打开文件夹按钮用于定位已经产生的文件。
+
+平台解析、格式转换与任务管理依赖本机 LingoSave 0.2.3 服务（原版本无需重装）。有原始影音直链时可使用 Chrome 直接保存，目录由 Chrome 保存对话框管理。扩展尚未上架 Chrome 应用商店，已通过 31 项模拟接口及界面行为验收，实际浏览器、系统选择器与客户端联调仍待验收。请解压 ZIP 并在 `chrome://extensions/` 开启开发者模式、加载已解压的扩展程序。更新时优先覆盖原扩展目录并重新加载，以保留设置。扩展源码位于 [chrome/](chrome/)，[旧版本 0.4.0](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-Chrome-0.4.0.zip) 仅供回退。Chrome regression 工作流检查源码、ZIP、SHA-256 和 README 下载链接的一致性。
 
 维护者发布 macOS 安装包时，可从 [Publish verified macOS preview](https://github.com/Smash64/LingoSave/actions/workflows/publish-macos-preview.yml) 工作流选择已成功完成的字幕回归运行 ID。发布前会校验版本、构建来源、源文件及 ZIP 完整性，并将实际文件和 SHA-256 校验值发布到独立版本的 Releases。
 

@@ -1,14 +1,25 @@
-<!doctype html><html lang="zh"><meta charset="utf-8"><title>LingoSave</title><link rel="stylesheet" href="style.css">
-<header><img width="30" src="icon.png"><b>LingoSave</b><small id="state">连接中</small><button id="settings">设置</button></header>
-<div id="config" hidden>本机端口 <input id="port" type="number" min="1024" max="65535" value="8765"><button id="connect">连接</button><p>启动本机 LingoSave 后连接。文件保存到其默认目录。</p></div>
-<h2 id="title">当前页面</h2><p id="domain"></p>
-<select hidden id="mode"><option value="engine">LingoSave 解析下载</option><option value="direct">Chrome 直接保存</option></select>
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>LingoSave</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><img width="28" src="icon.png" alt=""><b>LingoSave</b><small id="state" role="status">连接中</small><button id="settings" type="button" aria-label="连接设置">设置</button></header>
+<div id="config" hidden><label class="sr" for="port">本机服务端口</label><span>本机端口</span> <input id="port" type="number" min="1024" max="65535" value="8765"><button id="connect" type="button">连接</button><p class="muted" id="connection-help">启动本机 LingoSave 0.2.3 后连接。</p></div>
+<h2 id="title">当前页面</h2><p class="muted domain" id="domain"></p>
+<select hidden id="mode" aria-label="下载方式"><option value="engine">LingoSave 解析下载</option><option value="direct">Chrome 直接保存</option></select>
 <section id="engine">
-<div id="parts"></div>
-<div id="v"><select id="quality"><option>720p</option><option selected>1080p</option><option>1440p</option><option>2160p</option><option value="best">最高画质</option></select> <select id="container"><option>mp4</option><option>mkv</option></select></div>
-<div id="a">音频格式 <select id="audio"><option value="original">原始音频</option><option>mp3</option><option>m4a</option><option>aac</option></select> <select id="alang"><option value="">全部音轨</option></select></div>
-<div id="subs"><h3>字幕语言 <em>每种一条</em></h3><div id="langs"></div><h3>字幕格式</h3><div id="formats"></div></div>
-<p id="folder"></p></section>
-<section hidden id="direct"><select id="links"></select><p>保存所选原始文件到 Chrome 下载目录。</p></section>
-<button id="go" disabled>下载当前页面</button><p id="msg" role="status"></p>
-<div id="jobs"></div><iframe hidden id="bridge"></iframe><script src="popup.js"></script></html>
+<div id="parts" aria-label="下载内容"></div>
+<div class="field" id="v"><label for="quality">画质</label><select id="quality"><option>720p</option><option selected>1080p</option><option>1440p</option><option>2160p</option><option value="best">最高画质</option></select><select id="container" aria-label="视频格式"><option>mp4</option><option>mkv</option></select></div>
+<div class="field" id="a"><label for="audio">音频格式</label><select id="audio"><option value="original">原始音频</option><option>mp3</option><option>m4a</option><option>aac</option></select><select id="alang" aria-label="音轨语言"><option value="">全部音轨</option></select></div>
+<div id="subs"><h3>字幕语言 <em id="langs-hint">每种一条</em></h3><div id="langs"></div><h3>字幕格式</h3><div id="formats"></div></div>
+<div id="destination" class="destination">
+  <div class="section-title"><label for="folder">保存位置</label><button type="button" id="default-folder" title="使用本机客户端记忆的默认保存目录">恢复默认</button></div>
+  <div class="folder-row"><input id="folder" type="text" spellcheck="false" placeholder="选择文件夹或输入绝对路径" autocomplete="off"><button type="button" id="pick-folder">选择…</button></div>
+  <div class="folder-tools"><small id="folder-hint" class="muted">记住上次使用的目录</small><button type="button" id="open-recent" title="定位到此保存位置中最近已下载的文件" hidden>打开文件夹</button></div>
+</div>
+</section>
+<section hidden id="direct"><select id="links" aria-label="原始影音文件"></select><p class="muted">Chrome 将打开文件保存对话框。目录由浏览器记忆。</p><button id="chrome-folder" type="button">打开 Chrome 下载目录</button></section>
+<button id="go" type="button" disabled>开始下载</button><p id="msg" role="status" hidden></p>
+<section id="jobs-section" hidden><div class="section-title"><h3>下载任务</h3><button type="button" id="refresh-jobs">刷新</button></div><div id="jobs"></div></section>
+<iframe hidden title="本机服务连接" id="bridge"></iframe>
+<script src="logic.js"></script><script src="rpc.js"></script><script src="popup.js"></script>
+</body></html>
