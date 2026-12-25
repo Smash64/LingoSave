@@ -1,0 +1,54 @@
+name: Chrome extension regression
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'chrome/**'
+      - 'chrome-tests/**'
+      - 'downloads/LingoSave-Chrome-*'
+      - 'README.md'
+      - '.github/workflows/chrome-regression.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'chrome/**'
+      - 'chrome-tests/**'
+      - 'downloads/LingoSave-Chrome-*'
+      - 'README.md'
+      - '.github/workflows/chrome-regression.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  chrome-acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check extension JavaScript
+        run: |
+          for f in chrome/*.js; do node --check "$f"; done
+          node chrome-tests/chrome-acceptance.cjs chrome
+      - name: Verify published download matches source
+        run: |
+          python - <<'PYTHON'
+          import hashlib, json
+          from pathlib import Path
+          from zipfile import ZipFile
+          root = Path('chrome')
+          version = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))['version']
+          pkg = Path('downloads') / f'LingoSave-Chrome-{version}.zip'
+          checksum = pkg.with_suffix('.zip.sha256').read_text().split()[0]
+          assert hashlib.sha256(pkg.read_bytes()).hexdigest() == checksum
+          with ZipFile(pkg) as z:
+              assert z.testzip() is None
+              files = {f.relative_to(root).as_posix(): f.read_bytes() for f in root.rglob('*') if f.is_file()}
+              assert len(z.namelist()) == len(files)
+              assert set(z.namelist()) == set(files)
+              assert all(z.read(rel) == content for rel, content in files.items())
+          readme = Path('README.md').read_text(encoding='utf-8')
+          assert f'refs/heads/main/downloads/{pkg.name})' in readme
+          print(f'Verified Chrome {version}: ZIP, source, checksum and README download link match.')
+          PYTHON
