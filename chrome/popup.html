@@ -1,0 +1,14 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>LingoSave</title><link rel="stylesheet" href="style.css">
+<header><img width="30" src="icon.png"><b>LingoSave</b><small id="state">连接中</small><button id="settings">设置</button></header>
+<div id="config" hidden>本机端口 <input id="port" type="number" min="1024" max="65535" value="8765"><button id="connect">连接</button><p>启动本机 LingoSave 后连接。文件保存到其默认目录。</p></div>
+<h2 id="title">当前页面</h2><p id="domain"></p>
+<select hidden id="mode"><option value="engine">LingoSave 解析下载</option><option value="direct">Chrome 直接保存</option></select>
+<section id="engine">
+<div id="parts"></div>
+<div id="v"><select id="quality"><option>720p</option><option selected>1080p</option><option>1440p</option><option>2160p</option><option value="best">最高画质</option></select> <select id="container"><option>mp4</option><option>mkv</option></select></div>
+<div id="a">音频格式 <select id="audio"><option value="original">原始音频</option><option>mp3</option><option>m4a</option><option>aac</option></select> <select id="alang"><option value="">全部音轨</option></select></div>
+<div id="subs"><h3>字幕语言 <em>每种一条</em></h3><div id="langs"></div><h3>字幕格式</h3><div id="formats"></div></div>
+<p id="folder"></p></section>
+<section hidden id="direct"><select id="links"></select><p>保存所选原始文件到 Chrome 下载目录。</p></section>
+<button id="go" disabled>下载当前页面</button><p id="msg" role="status"></p>
+<div id="jobs"></div><iframe hidden id="bridge"></iframe><script src="popup.js"></script></html>

@@ -1,16 +1,26 @@
-# LingoSave 语影（Windows / macOS）
+# LingoSave 语影（Windows / macOS / Chrome）
 
 LingoSave 支持批量保存视频、播客、独立音轨和字幕。粘贴多条链接后可选择播放列表中的分集，默认全选。请只保存有权下载的内容。
 
 Windows 使用桌面启动器。Apple 芯片 Mac 可使用预览版，构建前请参阅 [Mac 安装说明](macos/安装说明.txt)，在 PowerShell 7.6 中运行 `./build-macos.ps1`。Mac 版的运行依赖需单独安装。当前源码的 macOS 构建版本为 0.2.3；新版预览安装包由 [Subtitle regression 工作流](https://github.com/Smash64/LingoSave/actions/workflows/subtitle-regression.yml) 构建。
 
-## macOS 安装包下载
+## 最新安装包下载
 
-[下载 Apple 芯片版 macOS 预览包](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-macOS-arm64-0.2.1.zip) · [查看安装说明](https://github.com/Smash64/LingoSave/blob/main/macos/%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E.txt)
+| 平台 | 版本 | 下载 |
+| --- | --- | --- |
+| macOS（Apple 芯片） | 0.2.3 预览版 | [已构建的安装包（Actions）](https://github.com/Smash64/LingoSave/actions/runs/51699885161#artifacts) · [正式下载归档 Releases](https://github.com/Smash64/LingoSave/releases) |
+| Chrome 扩展 | 0.4.0 预览版 | [下载 Chrome 扩展 ZIP](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-Chrome-0.4.0.zip) · [安装说明](chrome/安装说明.txt) |
+| Windows | 当前主分支 | [完整项目源码 ZIP](https://github.com/Smash64/LingoSave/archive/refs/heads/main.zip) · 见下方启动说明 |
 
-解压后将 `LingoSave.app` 拖入“应用程序”。运行依赖和限制见包内“安装说明.txt”。下载链接仍指向仓库内的 0.2.1 独立客户端预览包（不包含 0.2.2/0.2.3 中的字幕修复，最新版请从上述工作流获取或重新构建 Mac 包），包含 Radio France 插件加载、封面嵌入修复，并将界面固定为浅色。新增圆角归档查重提示，可取消、跳过重复项或重新下载。
+macOS 0.2.3 已通过 Windows 与 macOS 回归测试及原生签名构建，包含 ARTE 字幕优先级、YouTube 等平台字幕匹配优化，以及 SRT/VTT 本地转换修复。Actions 构建产物有保留期限，如有同版本 Releases 安装包，请优先使用 Releases。旧版 [macOS 0.2.1](https://github.com/Smash64/LingoSave/raw/refs/heads/main/downloads/LingoSave-macOS-arm64-0.2.1.zip) 仅供回退，不包含后续字幕修复。
 
-macOS 0.2.1 使用应用内的 Radio France 适配插件解析系列页，不调用默认 `RadioFrancePodcast` 的旧元数据接口。插件缺失时提示重新安装完整应用包。更新时先退出旧服务，再替换“应用程序”中的 LingoSave.app 并重新打开，失败任务可点“重试任务”。界面和表单控件固定为浅色，不随系统外观切换。
+解压 macOS ZIP 后将 `LingoSave.app` 拖入“应用程序”。运行依赖和限制见 [macOS 安装说明](macos/安装说明.txt)。更新前先退出旧服务，再替换应用。该预览版使用临时（ad-hoc）代码签名，未经过 Apple 公证或 Mac 真机端到端验收。
+
+Chrome 0.4.0 移除了网页资料扫描栏目，支持在插件内直接提交影音及字幕任务、查看进度。平台解析、格式转换与任务管理依赖本机 LingoSave 0.2.3 服务；有原始影音直链时可使用 Chrome 直接保存。扩展尚未上架 Chrome 应用商店，已通过模拟接口测试，实际浏览器与客户端联调仍待验收。请解压 ZIP 并在 `chrome://extensions/` 开启开发者模式、加载已解压的扩展程序。扩展源码位于 [chrome/](chrome/)。
+
+维护者发布 macOS 安装包时，可从 [Publish verified macOS preview](https://github.com/Smash64/LingoSave/actions/workflows/publish-macos-preview.yml) 工作流选择已成功完成的字幕回归运行 ID。发布前会校验版本、构建来源、源文件及 ZIP 完整性，并将实际文件和 SHA-256 校验值发布到独立版本的 Releases。
+
+macOS 版使用应用内的 Radio France 适配插件解析系列页，不调用默认 `RadioFrancePodcast` 的旧元数据接口。插件缺失时提示重新安装完整应用包。界面和表单控件固定为浅色，不随系统外观切换。
 
 macOS 版使用原生 AppKit 窗口和系统 WebKit 承载现有界面，启动时不再打开浏览器。关闭窗口后下载继续，点击 Dock 图标或菜单“显示 LingoSave”重新打开；Command+Q 或“退出 LingoSave”结束客户端与后台服务，有未完成任务时会确认。原有设置和下载记录保留。包内自带 .NET 运行时，仍需安装 PowerShell、yt-dlp 和 FFmpeg。
 
