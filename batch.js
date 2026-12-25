@@ -455,7 +455,7 @@ const languageFallbacks = { ar: 'Arabic', zh: 'Chinese', en: 'English', fr: 'Fre
 function englishLanguageName(track) {
   if (track.englishLanguageName) return String(track.englishLanguageName);
   const raw = String(track.language || track.rawKey || 'und').replace(/_/g, '-');
-  const code = raw.replace(/-(orig|acc)(?:-.*)?$/i, '');
+  const code = subtitleBaseLanguage(raw);
   if (!code || code.toLowerCase() === 'und') return 'Unknown';
   if (code.toLowerCase() === 'mul') return 'Multilingual';
   try {
@@ -515,39 +515,88 @@ function chooseDefaultAudio(tracks) {
   return [...new Set(chosen.map((track) => String(track.formatId)))];
 }
 
-function isAccessibilitySubtitle(rawKey) {
-  return /[-_]acc(?:$|[-_])/i.test(rawKey);
+// Raw subtitle IDs remain unchanged; normalized codes are only for ranking.
+function normalizedSubtitleLanguage(value) {
+  const aliases = {eng:'en',fra:'fr',fre:'fr',deu:'de',ger:'de',zho:'zh',chi:'zh',ita:'it',spa:'es',por:'pt',jpn:'ja',kor:'ko',nld:'nl',dut:'nl',rus:'ru',ara:'ar',ell:'el',gre:'el'};
+  const code = String(value || '').toLowerCase().replace(/_/g, '-').replace(/^(?:ai|a)-/, '');
+  const [base] = code.split('-');
+  return (aliases[base] || base) + code.slice(base.length);
 }
 
-function subtitleLanguageMatches(rawKey, language, allowAccessibility = false) {
-  let raw = String(rawKey).toLowerCase().replace(/^ai-/, '');
-  const wanted = String(language).toLowerCase().replace(/^ai-/, '');
-  if (raw === wanted) return true;
-  if (isAccessibilitySubtitle(raw) && !isAccessibilitySubtitle(wanted)) {
-    if (!allowAccessibility) return false;
-    raw = raw.replace(/[-_]acc(?=$|[-_])/g, '');
+function subtitleRole(rawKey) {
+  const key = String(rawKey || '').toLowerCase().replace(/_/g, '-');
+  if (/(?:^|-)forced(?:$|-)/.test(key)) return 'forced';
+  if (/-(?:acc|sdh|cc|hi|hearing-impaired)(?:$|-)/.test(key)) return 'accessibility';
+  return 'regular';
+}
+
+function subtitleBaseLanguage(rawKey) {
+  return normalizedSubtitleLanguage(rawKey).replace(/-(?:hearing-impaired|forced|acc|sdh|cc|hi|orig|original)(?=$|-)/g, '');
+}
+
+function subtitleLanguageMatches(rawKey, language) {
+  const wantedRole = subtitleRole(language);
+  if (wantedRole !== 'regular' && subtitleRole(rawKey) !== wantedRole) return false;
+  const raw = subtitleBaseLanguage(rawKey), wanted = subtitleBaseLanguage(language);
+  return Boolean(wanted && (raw === wanted || raw.startsWith(wanted + '-')));
+}
+
+function isDialogueSubtitle(rawKey) {
+  return /^[A-Za-z0-9_.+-]{1,100}$/.test(rawKey) && !/^(?:live[-_]chat|replay[-_]chat|chat|danmaku|comments|storyboards?)(?:$|[-_])/i.test(rawKey);
+}
+
+function subtitleOrigin(track) {
+  const {rawKey, source} = subtitleRecord(track);
+  if (/^ai[-_]/i.test(rawKey)) return 'ai';
+  if (source !== 'auto') return 'provided';
+  if (/[-_](?:orig|original)(?:$|[-_])/i.test(rawKey)) return 'original';
+  return track.subtitleOrigin === 'translated' ? 'translated' : 'auto';
+}
+
+function subtitleRank(track, wanted, platform) {
+  const {rawKey} = subtitleRecord(track);
+  const role = { regular:0, accessibility:1, forced:2 }[subtitleRole(rawKey)];
+  const origin = subtitleOrigin(track);
+  const automatic = Number(origin !== 'provided');
+  let rank = String(platform || '').toLowerCase() === 'arte'
+    ? role * 100 + automatic * 30
+    : role === 2 ? 400 + automatic * 30 : automatic * 200 + role * 100;
+  if (automatic) rank += origin === 'original' ? 0 : origin === 'translated' ? 20 : 10;
+  if (wanted) {
+    if (subtitleBaseLanguage(rawKey) !== subtitleBaseLanguage(wanted)) rank += 2;
+    if (rawKey.toLowerCase().replace(/_/g, '-') !== String(wanted).toLowerCase().replace(/_/g, '-')) rank += 1;
   }
-  return raw === wanted || raw.startsWith(wanted + '-') || raw.startsWith(wanted + '_');
+  return rank;
 }
 
-function chooseDefaultSubtitles(tracks) {
-  const preferences = preferredLanguages('subtitle');
-  if (!preferences.length) return [];
-  const available = tracks.filter((track) => subtitleRecord(track).rawKey);
-  const chosen = [];
-  for (const language of preferences) {
-    const normal = available.filter((track) => subtitleLanguageMatches(subtitleRecord(track).rawKey, language));
-    const matches = normal.length ? normal : available.filter((track) => subtitleLanguageMatches(subtitleRecord(track).rawKey, language, true));
-    const provided = matches.filter((track) => subtitleRecord(track).source === 'provided');
-    const candidates = provided.length ? provided : matches;
-    const exact = candidates.find((track) => subtitleRecord(track).rawKey.toLowerCase() === language.toLowerCase());
-    const selected = exact || candidates.sort((a, b) => {
-      const left = subtitleRecord(a).rawKey, right = subtitleRecord(b).rawKey;
-      return left < right ? -1 : left > right ? 1 : 0;
+function selectDefaultSubtitle(tracks, wanted, platform) {
+  return tracks.filter((track) => !wanted || subtitleLanguageMatches(subtitleRecord(track).rawKey, wanted))
+    .sort((a, b) => {
+      const left = subtitleRecord(a), right = subtitleRecord(b);
+      return subtitleRank(a, wanted, platform) - subtitleRank(b, wanted, platform) ||
+        (left.rawKey < right.rawKey ? -1 : left.rawKey > right.rawKey ? 1 : 0) ||
+        Number(left.source === 'auto') - Number(right.source === 'auto');
     })[0];
-    if (selected) chosen.push(selected);
+}
+
+function chooseDefaultSubtitles(tracks, platform = '', mediaLanguage = '') {
+  const preferences = preferredLanguages('subtitle');
+  const available = tracks.filter((track) => isDialogueSubtitle(subtitleRecord(track).rawKey));
+  if (!preferences.length) {
+    const chosen = (mediaLanguage && mediaLanguage.toLowerCase() !== 'und' && selectDefaultSubtitle(available, mediaLanguage, platform)) ||
+      selectDefaultSubtitle(available, '', platform);
+    return chosen ? [subtitleRecord(chosen)] : [];
   }
+  const chosen = preferences.map((language) => selectDefaultSubtitle(available, language, platform)).filter(Boolean);
   return chosen.map(subtitleRecord).filter((record, index, all) => all.findIndex((other) => subtitleKey(other) === subtitleKey(record)) === index);
+}
+
+function subtitleTrackLabel(track) {
+  const role = subtitleRole(subtitleRecord(track).rawKey);
+  const origin = subtitleOrigin(track);
+  const roleLabel = role === 'accessibility' ? '无障碍字幕' : role === 'forced' ? '强制字幕（可能仅含部分对白）' : '';
+  const sourceLabel = { original:'原语言自动字幕', translated:'平台自动翻译', ai:'AI 字幕', auto:'平台自动字幕', provided:'网站提供字幕' }[origin];
+  return [roleLabel, sourceLabel].filter(Boolean).join(' · ');
 }
 
 function inspectionSection(heading, items, part, selected, describe, onChange, notice = '') {
@@ -612,7 +661,7 @@ function renderInspection(container, data, url) {
   container.replaceChildren();
   batchState.inspectionViews.set(url, { container, data });
   const audioTracks = sortedTracks(Array.isArray(data.audioTracks) ? data.audioTracks : []);
-  const subtitles = sortedTracks(Array.isArray(data.subtitles) ? data.subtitles : [], true);
+  const subtitles = sortedTracks((Array.isArray(data.subtitles) ? data.subtitles : []).filter((track) => isDialogueSubtitle(subtitleRecord(track).rawKey)), true);
   const subtitleAvailability = data.subtitleAvailability === 'needs-login' ? 'login-required' : data.subtitleAvailability;
   const subtitleNotice = String(data.subtitleNotice || ({ 'login-required': '该视频字幕需要登录，请在设置中导入 Bilibili Cookie 后重新解析。', failed: '字幕解析未完成，请重新解析或检查网站 Cookie。' })[subtitleAvailability] || '');
   const subtitleHeading = !subtitles.length && subtitleAvailability === 'login-required' ? '外部字幕（需登录）' :
@@ -623,14 +672,14 @@ function renderInspection(container, data, url) {
     selection = {
       mediaId,
       audioFormatIds: chooseDefaultAudio(audioTracks),
-      subtitleTracks: chooseDefaultSubtitles(subtitles),
+      subtitleTracks: chooseDefaultSubtitles(subtitles, data.platform, data.mediaLanguage),
       explicitAudio: false,
       explicitSubtitles: false
     };
     batchState.sourceSelections.set(url, selection);
   } else if (!selection.explicitSubtitles) {
     // Re-evaluate automatic defaults against refreshed or previously cached metadata.
-    selection.subtitleTracks = chooseDefaultSubtitles(subtitles);
+    selection.subtitleTracks = chooseDefaultSubtitles(subtitles, data.platform, data.mediaLanguage);
   }
   const intro = document.createElement('p');
   intro.className = 'inspection-intro';
@@ -657,8 +706,8 @@ function renderInspection(container, data, url) {
   container.append(inspectionSection(subtitleHeading, subtitles, 'subtitle',
     (track) => selection.subtitleTracks.some((chosen) => subtitleKey(chosen) === subtitleKey(track)),
     (track) => ({
-      title: `${englishLanguageName(track)} (${track.rawKey || track.language || 'und'}) · ${isAccessibilitySubtitle(subtitleRecord(track).rawKey) ? '无障碍字幕 · ' : ''}${inspectionSourceLabel(track.source)}`,
-      detail: Array.isArray(track.formats) && track.formats.length ? `格式：${track.formats.join('、')}` : '字幕格式未标明'
+      title: `${englishLanguageName(track)} (${track.rawKey || track.language || 'und'}) · ${subtitleTrackLabel(track)}`,
+      detail: [track.name ? `原始名称：${track.name}` : '', Array.isArray(track.formats) && track.formats.length ? `格式：${track.formats.join('、')}` : '字幕格式未标明'].filter(Boolean).join(' · ')
     }),
     (track, checked) => {
       const key = subtitleKey(track);
@@ -1659,7 +1708,7 @@ function refreshInspectedLanguageDefaults(part) {
       selection.audioFormatIds = chooseDefaultAudio(Array.isArray(view.data.audioTracks) ? view.data.audioTracks : []);
     } else {
       if (selection.explicitSubtitles) continue;
-      selection.subtitleTracks = chooseDefaultSubtitles(Array.isArray(view.data.subtitles) ? view.data.subtitles : []);
+      selection.subtitleTracks = chooseDefaultSubtitles(Array.isArray(view.data.subtitles) ? view.data.subtitles : [], view.data.platform, view.data.mediaLanguage);
     }
     renderInspection(view.container, view.data, url);
   }

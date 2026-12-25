@@ -348,7 +348,7 @@ function Validate-SourceSelections {
             $source = if ($track.source -eq 'unknown') { 'provided' } else { [string]$track.source }
             if (-not @($matchedInspection.subtitles | Where-Object { [string]$_.rawKey -ceq [string]$track.rawKey -and [string]$_.source -ceq $source }).Count) { throw "字幕轨道 $source`:$($track.rawKey) 不属于已解析的视频。" }
         }
-        $result[$url] = @{ mediaId = [string]$selection.mediaId; audioFormatIds = @($audioIds); subtitleTracks = @($subtitleTracks); explicitAudio = [bool]$selection.explicitAudio; explicitSubtitles = [bool]$selection.explicitSubtitles }
+        $result[$url] = @{ mediaId = [string]$selection.mediaId; audioFormatIds = @($audioIds); subtitleTracks = @($subtitleTracks); explicitAudio = [bool]$selection.explicitAudio; explicitSubtitles = $(if ($null -eq $selection.explicitSubtitles) { $true } else { [bool]$selection.explicitSubtitles }) }
     }
     return $result
 }

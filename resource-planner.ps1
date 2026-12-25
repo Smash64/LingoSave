@@ -25,7 +25,7 @@ function Get-LingoEnglishLanguageName {
     if ($raw -eq 'und') { return 'Unknown' }
     if ($raw -eq 'mul') { return 'Multilingual' }
     # Keep the original track key separate from its language display name.
-    $cultureKey = (($raw -replace '^ai-', '') -replace '_', '-') -replace '-(?:orig|original|acc)(?=$|-)', ''
+    $cultureKey = (($raw -replace '^ai-', '') -replace '_', '-') -replace '-(?:orig|original|acc|sdh|cc|hi|forced|hearing-impaired)(?=$|-)', ''
     $languageAliases = @{ eng = 'en'; fra = 'fr'; fre = 'fr'; deu = 'de'; ger = 'de'; zho = 'zh'; chi = 'zh'; jpn = 'ja'; kor = 'ko'; spa = 'es'; por = 'pt'; ara = 'ar'; rus = 'ru'; ita = 'it'; nld = 'nl'; dut = 'nl'; hin = 'hi'; heb = 'he'; ind = 'id'; msa = 'ms'; may = 'ms'; vie = 'vi'; tha = 'th'; tur = 'tr'; pol = 'pl'; ukr = 'uk'; ces = 'cs'; cze = 'cs'; ell = 'el'; gre = 'el'; ron = 'ro'; rum = 'ro'; swe = 'sv'; dan = 'da'; fin = 'fi'; nor = 'no'; hun = 'hu'; fil = 'fil' }
     $base = ($cultureKey -split '-')[0]
     if ($languageAliases.ContainsKey($base)) { $cultureKey = $languageAliases[$base] + $cultureKey.Substring($base.Length) }
@@ -60,20 +60,127 @@ function Test-LingoLanguageMatch {
     return ($actualName.StartsWith("$wantedName-") -or $actualName.StartsWith("$wantedName`_"))
 }
 
-# Subtitle preferences first match ordinary tracks, then accessibility variants.
-# Audio matching remains unchanged.
+# Subtitle ranking has its own normalization; never alter raw track IDs used for downloading.
+function ConvertTo-LingoSubtitleLanguageKey {
+    param([string]$Value)
+    $code = ($Value.ToLowerInvariant() -replace '_', '-') -replace '^(?:ai|a)-', ''
+    $base = ($code -split '-')[0]
+    $aliases = @{ eng='en'; fra='fr'; fre='fr'; deu='de'; ger='de'; zho='zh'; chi='zh'; ita='it'; spa='es'; por='pt'; jpn='ja'; kor='ko'; nld='nl'; dut='nl'; rus='ru'; ara='ar'; ell='el'; gre='el' }
+    if ($aliases.ContainsKey($base)) { return $aliases[$base] + $code.Substring($base.Length) }
+    return $code
+}
+
+function Get-LingoSubtitleRole {
+    param([string]$RawKey)
+    $key = $RawKey.ToLowerInvariant() -replace '_', '-'
+    if ($key -match '(?:^|-)forced(?:$|-)') { return 'forced' }
+    if ($key -match '-(?:acc|sdh|cc|hi|hearing-impaired)(?:$|-)') { return 'accessibility' }
+    return 'regular'
+}
+
+function Get-LingoSubtitleBaseLanguage {
+    param([string]$RawKey)
+    return ((ConvertTo-LingoSubtitleLanguageKey $RawKey) -replace '-(?:hearing-impaired|forced|acc|sdh|cc|hi|orig|original)(?=$|-)', '')
+}
+
 function Test-LingoSubtitlePreference {
     param([string]$Actual, [string]$Wanted)
-    if (Test-LingoLanguageMatch -Actual $Actual -Wanted $Wanted) { return $true }
-    if ($Wanted -match '[-_]acc(?:$|[-_])' -or $Actual -notmatch '[-_]acc(?:$|[-_])') { return $false }
-    $base = $Actual -replace '[-_]acc(?=$|[-_])', ''
-    return (Test-LingoLanguageMatch -Actual $base -Wanted $Wanted)
+    $wantedRole = Get-LingoSubtitleRole $Wanted
+    if ($wantedRole -ne 'regular' -and (Get-LingoSubtitleRole $Actual) -ne $wantedRole) { return $false }
+    $actualBase = Get-LingoSubtitleBaseLanguage $Actual
+    $wantedBase = Get-LingoSubtitleBaseLanguage $Wanted
+    return ($wantedBase -and ($actualBase -eq $wantedBase -or $actualBase.StartsWith("$wantedBase-", [StringComparison]::Ordinal)))
+}
+
+function Test-LingoDialogueSubtitleKey {
+    param([string]$RawKey)
+    # Live chat, danmaku, comments and other pseudo-resources are not dialogue subtitles.
+    return ($RawKey -match '^[A-Za-z0-9_.+-]{1,100}$' -and $RawKey -notmatch '^(?:live[-_]chat|replay[-_]chat|chat|danmaku|comments|storyboards?)(?:$|[-_])')
+}
+
+function Get-LingoSubtitleTrackInfo {
+    param([string]$RawKey, [string]$Source, $Variants)
+    $origin = 'provided'
+    if ($RawKey -match '^ai[-_]') { $origin = 'ai' }
+    elseif ($Source -eq 'auto') {
+        $origin = 'auto'
+        if ($RawKey -match '[-_](?:orig|original)(?:$|[-_])') { $origin = 'original' }
+        else {
+            $urls = @($Variants | ForEach-Object { [string](Get-LingoField $_ 'url') } | Where-Object { $_ })
+            if ($urls.Count -gt 0 -and @($urls | Where-Object { $_ -notmatch '[?&]tlang=' }).Count -eq 0) { $origin = 'translated' }
+        }
+    }
+    return @{ rawKey = $RawKey; source = $Source; subtitleRole = (Get-LingoSubtitleRole $RawKey); subtitleOrigin = $origin }
+}
+
+function Get-LingoSubtitleRank {
+    param($Track, [string]$Wanted, [string]$Platform)
+    $role = switch ($Track.subtitleRole) { 'forced' { 2 }; 'accessibility' { 1 }; default { 0 } }
+    $automatic = $Track.subtitleOrigin -ne 'provided'
+    $origin = switch ($Track.subtitleOrigin) { 'original' { 0 }; 'translated' { 20 }; default { 10 } }
+    if ($Platform -eq 'arte') {
+        # Strict ARTE rule: ordinary > accessibility > forced, regardless of source.
+        $rank = $role * 100 + ([int]$automatic * 30)
+    } else {
+        # For other sites, full provided subtitles (incl. SDH) precede machine
+        # captions, and a partial forced track must never hide a full transcript.
+        $rank = if ($role -eq 2) { 400 + ([int]$automatic * 30) } else { ([int]$automatic * 200) + ($role * 100) }
+    }
+    if ($automatic) { $rank += $origin }
+    if ($Wanted) {
+        if ((Get-LingoSubtitleBaseLanguage $Track.rawKey) -ne (Get-LingoSubtitleBaseLanguage $Wanted)) { $rank += 2 }
+        if (($Track.rawKey -replace '_','-') -ine ($Wanted -replace '_','-')) { $rank += 1 }
+    }
+    return $rank
+}
+
+function Select-LingoDefaultSubtitle {
+    param($Tracks, [string]$Wanted, [string]$Platform)
+    $best = $null
+    $bestRank = [int]::MaxValue
+    foreach ($track in @($Tracks)) {
+        if ($Wanted -and -not (Test-LingoSubtitlePreference -Actual $track.rawKey -Wanted $Wanted)) { continue }
+        $rank = Get-LingoSubtitleRank -Track $track -Wanted $Wanted -Platform $Platform
+        if ($rank -lt $bestRank -or ($rank -eq $bestRank -and ([StringComparer]::Ordinal.Compare([string]$track.rawKey, [string]$best.rawKey) -lt 0 -or ($track.rawKey -ceq $best.rawKey -and $track.source -eq 'provided' -and $best.source -eq 'auto')))) {
+            $best = $track
+            $bestRank = $rank
+        }
+    }
+    return $best
+}
+
+# Keep default choices visible even on videos exposing hundreds of translated tracks.
+function Limit-LingoSubtitleInspection {
+    param($Tracks, [string]$MediaLanguage, [string]$Platform, [int]$Limit = 200)
+    if (@($Tracks).Count -le $Limit) { return $Tracks }
+    $result = [System.Collections.Generic.List[object]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $preferred = @('fr','en','de','es','it','pt','zh')
+    if ($MediaLanguage -and $MediaLanguage -ne 'und') { $preferred = @($MediaLanguage) + $preferred }
+    $candidates = @(
+        Select-LingoDefaultSubtitle -Tracks $Tracks -Platform $Platform
+        foreach ($language in $preferred) { Select-LingoDefaultSubtitle -Tracks $Tracks -Wanted $language -Platform $Platform }
+        $Tracks | Where-Object { $_.subtitleOrigin -ne 'translated' }
+        $Tracks
+    )
+    foreach ($track in $candidates) {
+        if ($track -and $seen.Add("$($track.source):$($track.rawKey)")) { [void]$result.Add($track) }
+        if ($result.Count -ge $Limit) { break }
+    }
+    return $result.ToArray()
 }
 
 function Get-LingoSubtitleFileLanguage {
     param([string]$RawKey)
-    $base = Get-LingoFileLanguage $RawKey
-    if ($base -and $RawKey -match '[-_]acc(?:$|[-_])') { return "$base-acc" }
+    $base = Get-LingoFileLanguage (Get-LingoSubtitleBaseLanguage $RawKey)
+    if (-not $base) { return $null }
+    $role = Get-LingoSubtitleRole $RawKey
+    if ($role -eq 'forced') { return "$base-forced" }
+    if ($role -eq 'accessibility') {
+        $match = [regex]::Match($RawKey, '(?i)[-_](acc|sdh|cc|hi|hearing-impaired)(?=$|[-_])')
+        if ($match.Success) { return "$base-$($match.Groups[1].Value.ToLowerInvariant())" }
+        return "$base-acc"
+    }
     return $base
 }
 
@@ -95,7 +202,7 @@ function Get-LingoSubtitleKeys {
     if (-not $Source) { return }
     $keys = if ($Source -is [System.Collections.IDictionary]) { @($Source.Keys) } else { @($Source.PSObject.Properties | ForEach-Object { $_.Name }) }
     foreach ($key in $keys) {
-        if (Test-LingoSubtitleVariants (Get-LingoField $Source ([string]$key))) { [string]$key }
+        if ((Test-LingoDialogueSubtitleKey ([string]$key)) -and (Test-LingoSubtitleVariants (Get-LingoField $Source ([string]$key)))) { [string]$key }
     }
 }
 
@@ -242,7 +349,9 @@ function New-LingoResourcePlan {
         [void]$issues.Add(@{ type = 'subtitle'; language = 'und'; status = 'failed'; reason = 'login-required'; error = 'Bilibili 外挂字幕需要登录，请在设置中导入有效的 Bilibili Cookie 后重新解析。' })
     } elseif ($wantSubtitles) {
         $selectedTracks = [System.Collections.Generic.List[object]]::new()
-        if ($exact) {
+        $explicitSubtitles = Get-LingoField $selection 'explicitSubtitles'
+        $legacyExact = $exact -and $null -eq $explicitSubtitles
+        if ($exact -and ($legacyExact -or [bool]$explicitSubtitles)) {
             $requestedTracks = @(Get-LingoField $selection 'subtitleTracks' @())
             foreach ($track in $requestedTracks) {
                 $source = [string](Get-LingoField $track 'source')
@@ -250,7 +359,7 @@ function New-LingoResourcePlan {
                 $key = [string](Get-LingoField $track 'rawKey')
                 if ($source -notin @('provided', 'auto')) { throw "不支持字幕来源 $source。" }
                 $record = Get-LingoField $subtitleSources[$source] $key
-                if (-not (Test-LingoSubtitleVariants $record)) {
+                if (-not (Test-LingoDialogueSubtitleKey $key) -or -not (Test-LingoSubtitleVariants $record)) {
                     [void]$issues.Add(@{ type = 'subtitle'; source = $source; rawKey = $key; language = $key; status = 'skipped'; error = "所选字幕 $source`:$key 已不存在，已跳过；将保存完整视频。" })
                     continue
                 }
@@ -258,64 +367,31 @@ function New-LingoResourcePlan {
                     [void]$selectedTracks.Add(@{ source = $source; rawKey = $key })
                 }
             }
-            if (-not [bool](Get-LingoField $selection 'explicitSubtitles' $false)) {
-                $preferences = @(Get-LingoField $Config 'subtitleLanguages' @())
-                if ($preferences.Count -eq 0 -and $selectedTracks.Count -eq 0) { $preferences = @('所选') }
-                foreach ($language in $preferences) {
-                    $matched = @($selectedTracks | Where-Object { Test-LingoSubtitlePreference -Actual ([string]$_.rawKey) -Wanted ([string]$language) }).Count -gt 0
-                    if (-not $matched -and -not ($language -eq '所选' -and $requestedTracks.Count -gt 0)) { [void]$issues.Add(@{ type = 'subtitle'; language = [string]$language; status = 'skipped'; error = "没有所选的 $language 字幕，已跳过；将保存完整视频。" }) }
-                }
-            }
         } else {
+            $tracks = @(
+                foreach ($key in $providedKeys) { Get-LingoSubtitleTrackInfo -RawKey $key -Source 'provided' -Variants (Get-LingoField $subtitleSources.provided $key) }
+                foreach ($key in $autoKeys) { Get-LingoSubtitleTrackInfo -RawKey $key -Source 'auto' -Variants (Get-LingoField $subtitleSources.auto $key) }
+            )
             $prefs = @(Get-LingoField $Config 'subtitleLanguages' @())
-            $hasSubtitlePreferences = $prefs.Count -gt 0
             if ($prefs.Count -eq 0) {
-                if ($providedKeys.Count -gt 0) { $prefs = @($providedKeys) }
-                else {
-                    $prefs = @($availableLanguages | Where-Object { $_ -ne 'und' })
-                    if ($prefs.Count -eq 0 -and $autoKeys.Count -gt 0) {
-                        $preferredAuto = @($autoKeys | Where-Object { $_ -match '^(en|zh|fr|de)(-|$)' } | Select-Object -First 1)
-                        $prefs = if ($preferredAuto.Count -gt 0) { @($preferredAuto[0]) } else { @($autoKeys[0]) }
+                # An unspecified preference chooses one sensible default, not every track.
+                $mediaLanguage = [string](Get-LingoField $Info 'language')
+                $best = if ($mediaLanguage -and $mediaLanguage -ne 'und') { Select-LingoDefaultSubtitle -Tracks $tracks -Wanted $mediaLanguage -Platform $provider.id } else { $null }
+                if (-not $best) { $best = Select-LingoDefaultSubtitle -Tracks $tracks -Platform $provider.id }
+                if ($best) { [void]$selectedTracks.Add($best) }
+                else { [void]$issues.Add(@{ type = 'subtitle'; language = 'und'; status = 'skipped'; error = '没有可用的字幕，已跳过；将保存完整视频。' }) }
+            } else {
+                foreach ($language in $prefs) {
+                    $best = Select-LingoDefaultSubtitle -Tracks $tracks -Wanted ([string]$language) -Platform $provider.id
+                    if (-not $best) {
+                        [void]$issues.Add(@{ type = 'subtitle'; language = [string]$language; status = 'skipped'; error = "没有所选的 $language 字幕，已跳过；将保存完整视频。" })
+                        continue
+                    }
+                    if (-not @($selectedTracks | Where-Object { $_.source -ceq $best.source -and $_.rawKey -ceq $best.rawKey }).Count) {
+                        [void]$selectedTracks.Add($best)
                     }
                 }
             }
-            foreach ($language in $prefs) {
-                $matches = @($providedKeys | Where-Object { Test-LingoLanguageMatch -Actual $_ -Wanted ([string]$language) })
-                $source = 'provided'
-                if ($matches.Count -eq 0 -and $subtitleSources.auto) {
-                    $matches = @($autoKeys | Where-Object { Test-LingoLanguageMatch -Actual $_ -Wanted ([string]$language) })
-                    $source = 'auto'
-                }
-                if ($matches.Count -eq 0) {
-                    $matches = @($providedKeys | Where-Object { Test-LingoSubtitlePreference -Actual $_ -Wanted ([string]$language) })
-                    $source = 'provided'
-                    if ($matches.Count -eq 0) {
-                        $matches = @($autoKeys | Where-Object { Test-LingoSubtitlePreference -Actual $_ -Wanted ([string]$language) })
-                        $source = 'auto'
-                    }
-                }
-                if ($matches.Count -eq 0) {
-                    [void]$issues.Add(@{ type = 'subtitle'; language = [string]$language; status = 'skipped'; error = "没有所选的 $language 字幕，已跳过；将保存完整视频。" })
-                    continue
-                }
-                if ($hasSubtitlePreferences) {
-                    # Match the inspected UI: one default per preferred language;
-                    # prefer exact raw key, then a stable lexical choice.
-                    $exactKey = @($matches | Where-Object { $_ -ieq [string]$language } | Select-Object -First 1)
-                    if ($exactKey.Count) { $matches = $exactKey }
-                    else {
-                        $sorted = [string[]]$matches
-                        [Array]::Sort($sorted, [StringComparer]::Ordinal)
-                        $matches = @($sorted[0])
-                    }
-                }
-                foreach ($key in $matches) {
-                    if (-not @($selectedTracks | Where-Object { $_.source -ceq $source -and $_.rawKey -ceq $key }).Count) {
-                        [void]$selectedTracks.Add(@{ source = $source; rawKey = $key })
-                    }
-                }
-            }
-            if ($prefs.Count -eq 0) { [void]$issues.Add(@{ type = 'subtitle'; language = 'und'; status = 'skipped'; error = '没有可用的字幕，已跳过；将保存完整视频。' }) }
         }
         foreach ($track in $selectedTracks) {
             $subtitleFormats = @(Get-LingoField $Config 'subtitleFormats' @(Get-LingoField $Config 'subtitleFormat' 'srt'))

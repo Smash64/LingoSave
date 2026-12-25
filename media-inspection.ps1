@@ -37,7 +37,7 @@ function Build-SubtitleTracks {
     if (-not $Source) { return }
     foreach ($property in $Source.PSObject.Properties) {
         $key = [string]$property.Name
-        if (-not $key -or $key.Length -gt 100) { continue }
+        if (-not (Test-LingoDialogueSubtitleKey $key)) { continue }
         $extensions = [System.Collections.Generic.List[string]]::new()
         foreach ($variant in @($property.Value)) {
             if (Test-LingoRadioTranscriptVariant $variant) {
@@ -52,8 +52,12 @@ function Build-SubtitleTracks {
             }
         }
         if ($extensions.Count -eq 0) { continue }
+        $trackInfo = Get-LingoSubtitleTrackInfo -RawKey $key -Source $Kind -Variants $property.Value
         [void]$Output.Add(@{
             id = "$Kind`:$key"
+            subtitleRole = $trackInfo.subtitleRole
+            subtitleOrigin = $trackInfo.subtitleOrigin
+            name = (Short-Text (@($property.Value | ForEach-Object { Get-LingoField $_ 'name' } | Where-Object { $_ } | Select-Object -First 1)[0]) 180)
             rawKey = $key
             language = $key
             englishLanguageName = (Get-LingoEnglishLanguageName $key)
@@ -165,11 +169,14 @@ try {
     $subtitles = [System.Collections.Generic.List[object]]::new()
     Build-SubtitleTracks -Source $info.subtitles -Kind 'provided' -Output $subtitles
     Build-SubtitleTracks -Source $info.automatic_captions -Kind 'auto' -Output $subtitles
+    $mediaLanguage = Short-Text (Get-LingoField $info 'language') 50
+    $visibleSubtitles = @(Limit-LingoSubtitleInspection -Tracks $subtitles.ToArray() -MediaLanguage $mediaLanguage -Platform ((Get-LingoSiteForUrl -Url $Url).id))
     $audioIdentityCount = @($rawFormats | Where-Object { $_.acodec -and $_.acodec -ne 'none' } | ForEach-Object { Get-LingoAudioIdentity $_ } | Select-Object -Unique).Count
     $result = @{
         url = $Url
         title = (Short-Text $info.title 500)
         platform = (Media-Platform $Url)
+        mediaLanguage = $mediaLanguage
         id = (Short-Text $info.id 180)
         mediaId = (Short-Text $info.id 180)
         duration = $info.duration
@@ -177,7 +184,7 @@ try {
         isLive = [bool]$info.is_live
         formats = @($formats.ToArray())
         audioTracks = @($audioTracks.ToArray())
-        subtitles = @($subtitles.ToArray() | Select-Object -First 200)
+        subtitles = $visibleSubtitles
         subtitleAvailability = $(if ($subtitleNeedsLogin) { 'login-required' } else { 'available-or-absent' })
         subtitleNotice = $(if ($subtitleNeedsLogin) { 'Bilibili 外挂字幕需要登录，请在设置中导入有效的 Bilibili Cookie 后重新解析。' } else { $null })
         audioIdentityCount = $audioIdentityCount
